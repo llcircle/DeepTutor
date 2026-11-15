@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   locate: vi.fn(),
   list: vi.fn(),
   get: vi.fn(),
+  exportMarkdown: vi.fn(),
+  download: vi.fn(),
   collection: {
     id: 'inbox',
     name: 'Inbox',
@@ -49,9 +51,14 @@ vi.mock('@/components/notebook/NotebookRecordRow', () => ({
   ),
 }))
 vi.mock('@/lib/notebook-api', () => ({
+  exportNotebookMarkdown: (id: string) => mocks.exportMarkdown(id),
   locateFavoriteRecord: (...args: unknown[]) => mocks.locate(...args),
   listNotebooks: () => mocks.list(),
   getNotebook: (id: string) => mocks.get(id),
+}))
+vi.mock('@/lib/download', async () => ({
+  ...(await vi.importActual<typeof import('@/lib/download')>('@/lib/download')),
+  downloadBlob: (...args: unknown[]) => mocks.download(...args),
 }))
 vi.mock('@/components/notebook/useNotebookLibrary', () => ({
   useNotebookLibrary: () => ({
@@ -69,6 +76,18 @@ beforeEach(() => {
   mocks.locate.mockResolvedValue(null)
   mocks.list.mockResolvedValue([mocks.collection])
   mocks.get.mockResolvedValue(mocks.collection)
+  mocks.exportMarkdown.mockResolvedValue('# Inbox\n\n**Original**')
+})
+it('点击笔记本导出后将完整 Markdown 交给文件下载通道', async () => {
+  render(<NotebookConsole initialNotebookId="inbox" />)
+  fireEvent.click(screen.getByRole('button', { name: 'Export as Markdown' }))
+  await waitFor(() => expect(mocks.download).toHaveBeenCalledOnce())
+  expect(mocks.exportMarkdown).toHaveBeenCalledWith('inbox')
+  const [blob, filename] = mocks.download.mock.calls[0]
+  expect(filename).toBe('Inbox.md')
+  expect(blob).toBeInstanceOf(Blob)
+  expect(blob.type).toBe('text/markdown;charset=utf-8')
+  expect(blob.size).toBeGreaterThan(0)
 })
 it('encodes source identities without losing the target record', () => {
   expect(favoriteRecordRoute('folder / 一', 'r? 1')).toBe(

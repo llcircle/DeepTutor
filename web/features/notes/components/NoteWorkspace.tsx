@@ -20,6 +20,7 @@ import {
 } from '@/lib/notes-api'
 import { exportCoWriterDocx } from '@/lib/co-writer-api'
 import { notifyCoWriterChanged } from '@/lib/co-writer-events'
+import { downloadBlob, safeDownloadFilename } from '@/lib/download'
 import { browserStorage } from '@/shared/storage'
 import { useAuthStatus } from '@/hooks/useAuthStatus'
 import { researchOutline } from '../model/research'
@@ -490,12 +491,10 @@ export default function NoteWorkspace({
         format === 'docx'
           ? await exportCoWriterDocx({ title: doc.title, content: doc.content })
           : new Blob([doc.content], { type: 'text/markdown' })
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `${doc.title || 'Note'}.${format}`
-      link.click()
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      downloadBlob(
+        blob,
+        `${safeDownloadFilename(doc.title || 'Note', 'Note')}.${format}`,
+      )
     } catch (err) {
       setError(String(err))
     }

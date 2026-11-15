@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 const MAX_PARALLEL_TOOLS: usize = 4;
 const MAX_CONTEXT_CHARS: usize = 180_000;
+const MAX_RESPONSE_CONTINUATIONS: usize = 8;
+const MAX_RESPONSE_CHARS: usize = 200_000;
 
 const CAPABILITIES: &[&str] = &[
     "chat",
@@ -1272,18 +1274,30 @@ async fn run_turn(context: &mut TurnContext) {
             let output_truncated = response.output_truncated();
 
             if response.tool_calls.is_empty() {
-                if output_truncated {
-                    if document_requested {
-                        final_content = response.content.clone();
-                        document_writer_needed = true;
-                    } else {
-                        failure = Some((
-                            "model_output_limit".to_string(),
-                            "模型输出达到单次上限，回答尚未完成；请提高回答预算或缩小问题范围。"
-                                .to_string(),
-                            true,
-                        ));
+                if !output_truncated {
+                    final_content = response.content.trim().to_string();
+                    break;
+                }
+                if document_requested {
+                    final_content = response.content.clone();
+                    document_writer_needed = true;
+                } else if structured {
+                    // 结构化能力的正文可能是待解析 JSON，不能把多段文本直接拼接。
+                    failure = Some((
+                        "model_output_limit".to_string(),
+                        "模型输出达到单次上限，结构化结果无法安全续写；请提高回答预算或缩小问题范围。"
+                            .to_string(),
+                        true,
+                    ));
+                } else {
+                    final_content = response.content;
+                    if let Err(error) =
+                        continue_text_response(context, &mut final_content, &mut usage, &mut calls)
+                            .await
+                    {
+                        failure = Some(("model_output_limit".to_string(), error, true));
                     }
+                    final_content = final_content.trim().to_string();
                 }
                 break;
             }
@@ -1793,8 +1807,6 @@ async fn write_document_body(
     usage: &mut LlmUsage,
     calls: &mut u64,
 ) -> Result<(), String> {
-    const MAX_PARTS: usize = 8;
-    const MAX_CHARS: usize = 200_000;
     let mut messages = context.provider_messages.clone();
     // 损坏的工具参数只保留诊断，不把残缺的整篇正文再次回灌给写作模型。
     for message in &mut messages {
@@ -1813,7 +1825,7 @@ async fn write_document_body(
         "role": "system",
         "content": format!("现在生成用户要求的完整文档，标题参考：{}。只输出纯 Markdown 正文，不要输出 JSON、工具调用、测试文字或保存成功的宣称。严格覆盖用户完整提纲，保留已核实来源与页码，资料缺失处明确说明。无需压缩成摘要。正文会由客户端保存，不需要调用工具。若单次输出达到上限，客户端会请求从断点续写。", title.unwrap_or("依照用户要求确定标题"))
     }));
-    for part in 0..MAX_PARTS {
+    for part in 0..MAX_RESPONSE_CONTINUATIONS {
         if context.cancel.is_cancelled() {
             return Err("文档生成已取消，未保存未完成的文档。".to_string());
         }
@@ -1872,7 +1884,7 @@ async fn write_document_body(
                 "文档续写未产生新正文，已停止重复请求；未完成的正文保留在聊天中。".to_string(),
             );
         }
-        if content.chars().count() > MAX_CHARS {
+        if content.chars().count() > MAX_RESPONSE_CHARS {
             return Err("文档超过 200000 字符，未保存；请拆分成多个文档。".to_string());
         }
         if matches!(
@@ -1891,9 +1903,147 @@ async fn write_document_body(
         )?;
         context.events.push(event);
     }
-    Err("文档连续 8 段仍未完成，已停止自动续写，未保存残缺文档；请拆分提纲后重试。".to_string())
+    Err(format!("文档连续 {MAX_RESPONSE_CONTINUATIONS} 段仍未完成，已停止自动续写，未保存残缺文档；请拆分提纲后重试。"))
 }
 
+/// 将普通回答的长度截断转换为同一回合内的受限续写。
+/// 首段已经通过主循环实时发送；后续段只发送新增文本，并在最终回合消息中
+/// 合并为一个完整正文。达到安全上限、取消或连续无进展时才会失败。
+async fn continue_text_response(
+    context: &mut TurnContext,
+    content: &mut String,
+    usage: &mut LlmUsage,
+    calls: &mut u64,
+) -> Result<(), String> {
+    let base_messages = context.provider_messages.clone();
+    if content.chars().count() >= MAX_RESPONSE_CHARS {
+        return Err(format!(
+            "回答已达到 {MAX_RESPONSE_CHARS} 字符，已停止自动续写；请分段提问。"
+        ));
+    }
+    for part in 0..MAX_RESPONSE_CONTINUATIONS {
+        if context.cancel.is_cancelled() {
+            return Err("回合已由用户取消。".to_string());
+        }
+        let event = context.emitter.emit(
+            "progress",
+            "回答达到单次输出上限，正在从断点继续生成。",
+            json!({
+                "trace_kind": "response_continuation",
+                "part": part + 1,
+                "continuation_limit": MAX_RESPONSE_CONTINUATIONS
+            }),
+        )?;
+        context.events.push(event);
+        let mut messages = base_messages.clone();
+        if !content.is_empty() {
+            messages.push(json!({"role": "assistant", "content": content}));
+        }
+        messages.push(json!({
+            "role": "system",
+            "content": "上一段因模型输出上限中断。请从最后一个字符后直接继续，只输出尚未完成的回答，不要重复前文、标题、引言或续写说明；先补全未完的句子、列表、公式或代码块，再完成剩余要求。若内容已经完整，请只输出一个简短的结束句。"
+        }));
+        let call_id = new_id("continuation");
+        let emitter = context.emitter.with_stage("responding");
+        let previous_length = content.len();
+        let mut content_chars = content.chars().count();
+        let mut continuation = super::document_delivery::ContinuationText::new(content);
+        let request_cancel = context.cancel.child_token();
+        let mut emit_error = None;
+        let event_log = &mut context.events;
+        let mut emit_chunk = |kind: &str, text: &str| -> Result<(), String> {
+            let end = if kind == "content" {
+                text.char_indices()
+                    .nth(MAX_RESPONSE_CHARS.saturating_sub(content_chars))
+                    .map(|(index, _)| index)
+                    .unwrap_or(text.len())
+            } else {
+                text.len()
+            };
+            let visible = &text[..end];
+            if !visible.is_empty() {
+                let event = emitter.emit(kind, visible, json!({
+                    "call_id": call_id,
+                    "phase": "responding",
+                    "label": "继续生成",
+                    "call_kind": "response_continuation",
+                    "trace_id": call_id,
+                    "trace_role": "response",
+                    "trace_group": "llm",
+                    "trace_kind": if kind == "thinking" { "llm_reasoning" } else { "llm_chunk" },
+                    "part": part + 1
+                }))?;
+                event_log.push(event);
+                if kind == "content" {
+                    content.push_str(visible);
+                    content_chars += visible.chars().count();
+                }
+            }
+            if end < text.len() {
+                return Err(format!(
+                    "回答超过 {MAX_RESPONSE_CHARS} 字符，已停止自动续写；当前正文已保留。"
+                ));
+            }
+            Ok(())
+        };
+        let response = llm::stream_completion(
+            &context.state.client,
+            &context.llm,
+            &messages,
+            &[],
+            None,
+            &request_cancel,
+            |chunk| {
+                if emit_error.is_some() {
+                    return;
+                }
+                let (kind, text) = match chunk {
+                    LlmChunk::Content(text) => ("content", continuation.push(&text, false)),
+                    LlmChunk::Thinking(text) => ("thinking", text),
+                    _ => return,
+                };
+                if let Err(error) = emit_chunk(kind, &text) {
+                    emit_error = Some(error);
+                    request_cancel.cancel();
+                }
+            },
+        )
+        .await;
+        // 取消或网络中断时也保留已收到的正文，不丢弃当前续写段。
+        if emit_error.is_none() {
+            if let Err(error) = emit_chunk("content", &continuation.push("", true)) {
+                emit_error = Some(error);
+            }
+        }
+        drop(emit_chunk);
+        if let Some(error) = emit_error {
+            return Err(error);
+        }
+        let response = response?;
+        usage.accumulate(&response.usage);
+        *calls += 1;
+        if !response.tool_calls.is_empty() {
+            return Err(
+                "模型在回答续写阶段返回了工具调用，已停止以避免执行不完整参数。".to_string(),
+            );
+        }
+        if content.len() == previous_length {
+            return Err("模型续写未产生新内容，已停止重复请求；当前已生成内容仍保留。".to_string());
+        }
+        if matches!(
+            response.finish_reason.as_deref(),
+            Some("content_filter" | "refusal")
+        ) {
+            return Err("模型未正常完成回答，已停止自动续写。".to_string());
+        }
+        if !response.output_truncated() {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "回答连续 {MAX_RESPONSE_CONTINUATIONS} 段仍未完成，已安全停止；请将任务拆分后重试。"
+    ))
+}
 async fn deliver_requested_document(
     context: &mut TurnContext,
     content: &str,
@@ -4180,5 +4330,84 @@ mod tests {
             Some("你好，这是 Rust 引擎。")
         );
         mock_task.abort();
+    }
+
+    #[tokio::test]
+    async fn 普通回答达到单次上限后会在同一回合续写并合并正文() {
+        let (state, _temporary) = test_state();
+        let requests = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let captured = requests.clone();
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |axum::Json(body): axum::Json<Value>| {
+                let captured = captured.clone();
+                async move {
+                    let mut requests = captured.lock();
+                    requests.push(body.clone());
+                    let response = if requests.len() == 1 {
+                        json!({
+                            "choices": [{
+                                "delta": {"content": "第一段正文，"},
+                                "finish_reason": "length"
+                            }]
+                        })
+                    } else {
+                        json!({
+                            "choices": [{
+                                "delta": {"content": "第二段正文。"},
+                                "finish_reason": "stop"
+                            }]
+                        })
+                    };
+                    (
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        format!("data: {response}\n\ndata: [DONE]\n\n"),
+                    )
+                }
+            }),
+        );
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        configure_mock_model(&state, format!("http://{address}/v1"));
+
+        let receipt = start_turn(
+            state.clone(),
+            json!({"content": "请完成一个较长的回答", "capability": "chat"}),
+        )
+        .await
+        .unwrap();
+        let turn_id = receipt["turn_id"].as_str().unwrap();
+        let turn = wait_for_finished_turn(&state, turn_id).await;
+        assert_eq!(turn["status"], "completed");
+        assert_eq!(turn["error_code"], "");
+
+        let messages = state
+            .database
+            .get_messages(receipt["session_id"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(
+            messages.last().unwrap()["content"],
+            "第一段正文，第二段正文。"
+        );
+        let requests = requests.lock();
+        assert_eq!(requests.len(), 2);
+        let continuation_messages = requests[1]["messages"].as_array().unwrap();
+        assert!(continuation_messages.iter().any(|message| {
+            message["role"] == "assistant" && message["content"] == "第一段正文，"
+        }));
+        assert!(continuation_messages.iter().any(|message| {
+            message["role"] == "system"
+                && message["content"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("从最后一个字符后直接继续")
+        }));
+        let events = state.database.get_turn_events(turn_id, 0).unwrap();
+        assert!(events.iter().any(|event| {
+            event["type"] == "progress"
+                && event["metadata"]["trace_kind"] == "response_continuation"
+        }));
+        task.abort();
     }
 }

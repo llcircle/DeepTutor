@@ -139,7 +139,7 @@ impl LlmResponse {
     pub fn output_truncated(&self) -> bool {
         matches!(
             self.finish_reason.as_deref(),
-            Some("length" | "max_tokens" | "max_output_tokens")
+            Some("length" | "max_tokens" | "max_output_tokens" | "incomplete")
         )
     }
 }

@@ -38,6 +38,7 @@ import { favoriteKind } from "@/lib/favorite-content";
 import { RecordTime } from "@/components/sidebar/RecordList";
 import { useNotebookLibrary } from "@/components/notebook/useNotebookLibrary";
 import { notify } from "@/lib/notifications";
+import { downloadBlob, safeDownloadFilename } from "@/lib/download";
 import {
   exportNotebookMarkdown,
   getNotebook,
@@ -598,15 +599,10 @@ function NotebookDetail({
   const handleExport = useCallback(async () => {
     try {
       const markdown = await exportNotebookMarkdown(notebookId);
-      const blob = new Blob([markdown], {
-        type: "text/markdown;charset=utf-8",
-      });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `${name || notebookId}.md`;
-      anchor.click();
-      URL.revokeObjectURL(url);
+      downloadBlob(
+        new Blob([markdown], { type: "text/markdown;charset=utf-8" }),
+        `${safeDownloadFilename(name || notebookId, "notebook")}.md`,
+      );
       notify(t("Notebook exported"), { tone: "success" });
     } catch (err) {
       onError(err);

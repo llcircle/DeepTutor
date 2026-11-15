@@ -102,6 +102,79 @@ pub(super) fn title(content: &str) -> String {
         .unwrap_or_else(|| "阅读整理文档".to_string())
 }
 
+/// 流式续写先缓冲可能重复的前缀，确认边界后立即返回新增正文。
+pub(super) struct ContinuationText {
+    previous: String,
+    pending: String,
+    overlap: Option<usize>,
+    emitted: usize,
+}
+
+impl ContinuationText {
+    pub(super) fn new(previous: &str) -> Self {
+        Self {
+            previous: previous.to_string(),
+            pending: String::new(),
+            overlap: None,
+            emitted: 0,
+        }
+    }
+
+    pub(super) fn push(&mut self, text: &str, finished: bool) -> String {
+        self.pending.push_str(text);
+        let overlap = match self.overlap {
+            Some(overlap) => overlap,
+            None => {
+                let Some(overlap) = continuation_overlap(&self.previous, &self.pending, finished)
+                else {
+                    return String::new();
+                };
+                self.overlap = Some(overlap);
+                overlap
+            }
+        };
+        let delta = self.pending[overlap + self.emitted..].to_string();
+        self.emitted += delta.len();
+        delta
+    }
+}
+
+fn continuation_overlap(previous: &str, part: &str, finished: bool) -> Option<usize> {
+    if previous.is_empty() {
+        return Some(0);
+    }
+    if !finished && (previous.starts_with(part) || previous.ends_with(part)) {
+        return None;
+    }
+    if part.starts_with(previous) {
+        return Some(previous.len());
+    }
+    if finished && previous.ends_with(part) {
+        return Some(part.len());
+    }
+    let tail_start = previous
+        .char_indices()
+        .rev()
+        .nth(2048)
+        .map(|(index, _)| index)
+        .unwrap_or(0);
+    let tail = &previous[tail_start..];
+    let mut overlap = 0;
+    for (index, _) in tail.char_indices() {
+        let suffix = &tail[index..];
+        if suffix.len() < 16 {
+            continue;
+        }
+        if !finished && suffix.starts_with(part) {
+            return None;
+        }
+        if part.starts_with(suffix) {
+            overlap = overlap.max(suffix.len());
+        }
+    }
+    Some(overlap)
+}
+
 /// 仅消除续写边界的重复原文，不对反斜杠、公式或 Markdown 进行反转义。
 pub(super) fn append_part(content: &mut String, part: &str) -> bool {
     if !content.is_empty() {
@@ -138,6 +211,35 @@ pub(super) fn append_part(content: &mut String, part: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn 流式续写消除完整快照或边界重复并保留公式与代码() {
+        let previous = "# 资料\n\n中文边界处这是一段足够长的原始重复内容";
+        for repeated in [previous, "中文边界处这是一段足够长的原始重复内容", ""]
+        {
+            let remaining = "\n下一节 $\\times$\n```rust\nfn main() {}\n```";
+            let mut stream = ContinuationText::new(previous);
+            let mut actual = String::new();
+            for character in format!("{repeated}{remaining}").chars() {
+                actual.push_str(&stream.push(&character.to_string(), false));
+            }
+            actual.push_str(&stream.push("", true));
+            assert_eq!(actual, remaining, "{repeated}");
+        }
+    }
+
+    #[test]
+    fn 流式续写在结束前可见且完全重复不产生新增正文() {
+        let mut stream = ContinuationText::new("第一段正文，");
+        assert_eq!(stream.push("第二段", false), "第二段");
+        assert_eq!(stream.push("正文。", false), "正文。");
+        assert_eq!(stream.push("", true), "");
+
+        let previous = "这是一段完整的原始正文，包含足够长的重复边界。";
+        let mut stream = ContinuationText::new(previous);
+        assert_eq!(stream.push(previous, false), "");
+        assert_eq!(stream.push("", true), "");
+    }
 
     #[test]
     fn 续写保持公式转义并消除边界重复且拒绝无进展() {
