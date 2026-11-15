@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   exportMarkdown: vi.fn(),
   download: vi.fn(),
+  notify: vi.fn(),
   collection: {
     id: 'inbox',
     name: 'Inbox',
@@ -60,6 +61,7 @@ vi.mock('@/lib/download', async () => ({
   ...(await vi.importActual<typeof import('@/lib/download')>('@/lib/download')),
   downloadBlob: (...args: unknown[]) => mocks.download(...args),
 }))
+vi.mock('@/lib/notifications', () => ({ notify: mocks.notify }))
 vi.mock('@/components/notebook/useNotebookLibrary', () => ({
   useNotebookLibrary: () => ({
     selectedId: 'inbox',
@@ -77,6 +79,7 @@ beforeEach(() => {
   mocks.list.mockResolvedValue([mocks.collection])
   mocks.get.mockResolvedValue(mocks.collection)
   mocks.exportMarkdown.mockResolvedValue('# Inbox\n\n**Original**')
+  mocks.download.mockResolvedValue({ status: 'saved', path: 'D:\\外部\\Inbox.md' })
 })
 it('点击笔记本导出后将完整 Markdown 交给文件下载通道', async () => {
   render(<NotebookConsole initialNotebookId="inbox" />)
@@ -88,6 +91,20 @@ it('点击笔记本导出后将完整 Markdown 交给文件下载通道', async 
   expect(blob).toBeInstanceOf(Blob)
   expect(blob.type).toBe('text/markdown;charset=utf-8')
   expect(blob.size).toBeGreaterThan(0)
+  await waitFor(() =>
+    expect(mocks.notify).toHaveBeenCalledWith('Saved to D:\\外部\\Inbox.md', {
+      tone: 'success',
+    })
+  )
+})
+it('取消收藏导出不显示成功提示且可以重新导出', async () => {
+  mocks.download.mockResolvedValue({ status: 'cancelled' })
+  render(<NotebookConsole initialNotebookId="inbox" />)
+  fireEvent.click(screen.getByRole('button', { name: 'Export as Markdown' }))
+  await waitFor(() => expect(mocks.download).toHaveBeenCalledOnce())
+  expect(mocks.notify).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Export as Markdown' }))
+  await waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(2))
 })
 it('encodes source identities without losing the target record', () => {
   expect(favoriteRecordRoute('folder / 一', 'r? 1')).toBe(

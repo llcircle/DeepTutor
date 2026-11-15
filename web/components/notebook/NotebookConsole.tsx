@@ -478,6 +478,7 @@ function NotebookDetail({
   const [editing, setEditing] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const exporting = useRef(false);
   const recordRef = useRef<HTMLDivElement>(null);
   const handledRecordRouteRef = useRef<string | null>(null);
   const expandedRecordId = initialRecordId;
@@ -597,15 +598,21 @@ function NotebookDetail({
   }, [library, name, notebookId, onError, router, t]);
 
   const handleExport = useCallback(async () => {
+    if (exporting.current) return;
+    exporting.current = true;
     try {
       const markdown = await exportNotebookMarkdown(notebookId);
-      downloadBlob(
+      const result = await downloadBlob(
         new Blob([markdown], { type: "text/markdown;charset=utf-8" }),
         `${safeDownloadFilename(name || notebookId, "notebook")}.md`,
       );
-      notify(t("Notebook exported"), { tone: "success" });
+      if (result.status === "saved") {
+        notify(`${t("Saved to")} ${result.path}`, { tone: "success" });
+      }
     } catch (err) {
       onError(err);
+    } finally {
+      exporting.current = false;
     }
   }, [name, notebookId, onError, t]);
 

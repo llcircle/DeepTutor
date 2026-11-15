@@ -41,7 +41,22 @@ const mock = createServer(async (request, response) => {
     response.writeHead(200, { "Content-Type": "text/event-stream" });
     const event = value => `data: ${JSON.stringify(value)}\n\n`;
     const delta = value => event({ choices: [{ delta: value }] });
-    if (mode === "工具上限" || mode === "工具违约") {
+    if (mode === "长度续写" || mode === "续写无进展") {
+      const requestIndex = records.filter(record => record.mode === mode).length;
+      if (requestIndex > 1) {
+        assert(!body.tools?.length, "续写不应继续调用工具");
+        assert(body.messages.some(message => message.role === "assistant" &&
+          message.content.includes("长回答第一段")), "续写没有携带已有正文");
+      }
+      const first = "长回答第一段：公式 $\\alpha$，代码 `print(1)`。\n";
+      const content = requestIndex === 1 || mode === "续写无进展" ? first :
+        requestIndex === 2 ? `${first}第二段正在流式续写，` : "第三段完整结束。";
+      // 故意逐字返回完整首段快照，覆盖续写边界去重。
+      for (const character of content) response.write(delta({ content: character }));
+      response.end(event({ choices: [{
+        delta: {}, finish_reason: requestIndex < 3 || mode === "续写无进展" ? "length" : "stop",
+      }] }) + "data: [DONE]\n\n");
+    } else if (mode === "工具上限" || mode === "工具违约") {
       if (body.tools?.length || mode === "工具违约") {
         response.end(delta({ tool_calls: [{ index: 0, id: `call-${randomUUID()}`,
           function: { name: "load_tools", arguments: '{"names":[]}' } }] }) + "data: [DONE]\n\n");
@@ -196,6 +211,26 @@ try {
   await save();
   database = new DatabaseSync(path.join(root, "data", "deeptutor.sqlite3"));
   database.exec("PRAGMA busy_timeout=10000;");
+  const continued = await chat("长度续写");
+  const expectedLongAnswer =
+    "长回答第一段：公式 $\\alpha$，代码 `print(1)`。\n第二段正在流式续写，第三段完整结束。";
+  assert.equal(assistantText(continued), expectedLongAnswer);
+  assert.equal(continued.frames.filter(frame => frame.type === "content")
+    .map(frame => frame.content).join(""), expectedLongAnswer);
+  assert.equal(records.filter(record => record.mode === "长度续写").length, 3);
+  assert.equal(continued.frames.filter(frame => frame.type === "progress" &&
+    frame.metadata?.trace_kind === "response_continuation").length, 2);
+  const continuationEvents = storedEvents(continued.turnId);
+  const continuationReplay = await socketCommand({
+    type: "subscribe_turn", turn_id: continued.turnId, after_seq: 0,
+  }, "", continuationEvents.at(-1).seq);
+  assert.deepEqual(continuationReplay.filter(frame => frame.seq), continuationEvents);
+  checks.push("最终 EXE 在同一回合自动续写两次，逐字流中的重复快照被消除，公式代码及持久化重放完整一致");
+  const noProgress = await chat("续写无进展", "model_output_limit");
+  assert.equal(assistantText(noProgress)?.trim(),
+    "长回答第一段：公式 $\\alpha$，代码 `print(1)`。");
+  assert.equal(records.filter(record => record.mode === "续写无进展").length, 2);
+  checks.push("模型续写完全重复时保留已有正文并停止请求，避免长任务陷入无限循环");
   const toolTurn = await chat("工具上限");
   assert.equal(assistantText(toolTurn), "工具上限后的最终回答");
   const toolRequests = records.filter(record => record.mode === "工具上限");

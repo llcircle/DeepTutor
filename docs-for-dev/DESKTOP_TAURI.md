@@ -87,6 +87,17 @@ SQLite WAL、日志、上传、解析缓存、生成文件、插件包、更新�
 WebView2 状态均位于上述目录。测试代码可以使用系统临时目录创建一次性
 隔离夹具，但不会进入正式运行链路。
 
+Windows 笔记导出由 `src-tauri/src/desktop_download.rs` 接管 WebView 下载事件，
+弹出系统“另存为”，默认打开安装目录内的 `data/outputs/exports`，用户可以
+选择应用目录之外的位置。笔记支持 Markdown、Word，收藏夹支持整本 Markdown。
+这类用户明确选择的导出文件可以位于外部目录，应用缓存和内部数据仍使用便携目录。
+前端等待 Rust 返回保存完成、取消或失败事件；仅在保存成功后提示最终路径。
+浏览器开发模式继续使用浏览器自己的下载流程。
+
+桌面验收可先运行 `node scripts/verify_notebook_exports.mjs --prepare` 创建独立
+测试 EXE 和笔记，使用真实桌面窗口分别保存到脚本列出的三个外部路径，再运行
+`node scripts/verify_notebook_exports.mjs --verify` 核对正文、DOCX 内容和正式数据库哈希。
+
 ## 插件运行时
 
 便携插件安装包必须声明 `deeptutor.plugin/v1` 清单。HTTP 路由支持：

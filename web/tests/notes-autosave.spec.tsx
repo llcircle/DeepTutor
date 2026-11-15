@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import NoteWorkspace from '@/features/notes/components/NoteWorkspace'
 import {
@@ -11,6 +11,15 @@ import {
   reviewSuggestion,
 } from '@/lib/notes-api'
 import type { NotePage, NoteSuggestion } from '@/lib/notes-api'
+import { downloadBlob } from '@/lib/download'
+import { exportCoWriterDocx } from '@/lib/co-writer-api'
+import { notify } from '@/lib/notifications'
+vi.mock('@/lib/download', async () => ({
+  ...(await vi.importActual<typeof import('@/lib/download')>('@/lib/download')),
+  downloadBlob: vi.fn(),
+}))
+vi.mock('@/lib/co-writer-api', () => ({ exportCoWriterDocx: vi.fn() }))
+vi.mock('@/lib/notifications', () => ({ notify: vi.fn() }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 vi.mock('@/hooks/useAuthStatus', () => ({
@@ -97,10 +106,12 @@ const page: NotePage = {
 }
 beforeEach(() => {
   localStorage.clear()
+  vi.mocked(saveNote).mockReset().mockResolvedValue({ ...page, revision: 2 })
   vi.mocked(getNote).mockResolvedValue({ ...page })
   vi.mocked(listNotes).mockResolvedValue({ documents: [{ ...page, preview: 'Body' }] })
   vi.mocked(getSuggestions).mockResolvedValue({ suggestions: [] })
   vi.mocked(noteRequest).mockResolvedValue({ pages: [] })
+  vi.mocked(downloadBlob).mockResolvedValue({ status: 'cancelled' })
 })
 
 const proposal: NoteSuggestion = {
@@ -212,4 +223,67 @@ it('keeps a recovery draft on conflict instead of overwriting a newer page', asy
     { timeout: 3000 }
   )
   expect(localStorage.getItem(`deeptutor.notes.draft:local:${page.id}`)).toContain('Unsaved')
+})
+
+async function exportFromMenu(format: 'Markdown' | 'Word') {
+  await screen.findByRole('textbox', { name: 'Page title' })
+  fireEvent.click(await screen.findByRole('button', { name: 'More page actions' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: `Export ${format}` }))
+}
+
+it('导出前等待未保存的修改落库，再导出最新正文并确认保存路径', async () => {
+  let finish!: (value: NotePage) => void
+  vi.mocked(saveNote).mockImplementationOnce(
+    () => new Promise(resolve => { finish = resolve })
+  )
+  vi.mocked(downloadBlob).mockResolvedValue({
+    status: 'saved', path: 'D:\\外部资料\\复习笔记.md',
+  })
+  render(<NoteWorkspace docId={page.id} />)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Page title' }), {
+    target: { value: '复习/笔记' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Edit block' }))
+  await exportFromMenu('Markdown')
+  await waitFor(() => expect(saveNote).toHaveBeenCalledOnce())
+  expect(downloadBlob).not.toHaveBeenCalled()
+  await act(async () => finish({ ...page, content: '最新正文：完整尾部', revision: 2 }))
+  await waitFor(() => expect(downloadBlob).toHaveBeenCalledOnce())
+  const [blob, filename] = vi.mocked(downloadBlob).mock.calls[0]
+  expect(filename).toBe('复习笔记.md')
+  expect(await new Promise(resolve => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result)
+    reader.readAsText(blob)
+  })).toBe('最新正文：完整尾部')
+  expect(notify).toHaveBeenCalledWith('Saved to D:\\外部资料\\复习笔记.md', {
+    tone: 'success',
+  })
+})
+
+it('Word 导出传递二进制完整内容，取消保存没有成功提示', async () => {
+  const blob = new Blob(['word-binary'], {
+    type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  })
+  vi.mocked(exportCoWriterDocx).mockResolvedValue(blob)
+  render(<NoteWorkspace docId={page.id} />)
+  await exportFromMenu('Word')
+  await waitFor(() => expect(downloadBlob).toHaveBeenCalledWith(blob, 'Initial.docx'))
+  expect(exportCoWriterDocx).toHaveBeenCalledWith({ title: page.title, content: page.content })
+  expect(notify).not.toHaveBeenCalled()
+})
+
+it('外部保存失败会显示错误，重试导出仍可成功', async () => {
+  vi.mocked(downloadBlob)
+    .mockRejectedValueOnce(new Error('目标目录只读'))
+    .mockResolvedValueOnce({ status: 'saved', path: 'D:\\笔记.md' })
+  render(<NoteWorkspace docId={page.id} />)
+  await exportFromMenu('Markdown')
+  expect(await screen.findByRole('alert')).toHaveTextContent('目标目录只读')
+  expect(notify).not.toHaveBeenCalled()
+  await exportFromMenu('Markdown')
+  await waitFor(() => expect(notify).toHaveBeenCalledWith('Saved to D:\\笔记.md', {
+    tone: 'success',
+  }))
+  expect(screen.queryByRole('alert')).toBeNull()
 })

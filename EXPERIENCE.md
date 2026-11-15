@@ -208,3 +208,8 @@
 ## 2026-11-15 17:22:47 +08:00 长回答续写与外部笔记导出
 - 模型流式响应在达到 length/max_tokens/incomplete 时不能直接报错；续写请求应携带已生成正文，并在流式阶段缓冲可能重复的前缀，避免重复显示或 Markdown/公式被破坏。
 - WebView2 中 Blob 下载不能在 click 后立即 revokeObjectURL；隐藏锚点必须先挂入 DOM，完成触发后延迟释放 URL。导出文件名还要过滤 Windows 保留字符和设备名。
+
+## 2026-11-15：Windows 原生另存为必须等待真实完成
+- WebView2 的 nchor.click() 只代表下载请求已发出，不能当作文件已经写入；桌面端必须在 Tauri on_download 的 Requested 阶段接管目标路径，并在 Finished 且目标文件存在后通知前端。
+- 原生保存窗口期间不能立即释放 Blob URL，也不能用固定短超时否定用户正在选择目录；前端应按下载 URL 过滤事件，区分 choosing、saved、cancelled 和 failed，并在终态清理监听器与 URL。
+- 另存为验收应覆盖笔记 Markdown、Word、收藏夹导出、取消后重试、外部目录和正式数据库哈希；单测不能替代真实 EXE，因为静默下载和原生窗口只会在桌面运行时出现。

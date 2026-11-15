@@ -1,3 +1,6 @@
+#[cfg(windows)]
+#[cfg_attr(test, allow(dead_code))]
+mod desktop_download;
 #[cfg_attr(test, allow(dead_code))]
 mod logging;
 #[cfg_attr(test, allow(dead_code))]
@@ -266,13 +269,22 @@ pub fn run() {
                 .parse()
                 .map_err(|error| std::io::Error::other(format!("无效窗口地址：{error}")))?;
             let webview_dir = state.paths().webview.clone();
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(webview_url))
+            let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(webview_url))
                 .title("DeepTutor")
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(1024.0, 700.0)
                 .center()
-                .data_directory(webview_dir)
-                .build()?;
+                .data_directory(webview_dir);
+            #[cfg(windows)]
+            let builder = {
+                let export_dir = state.paths().outputs.join("exports");
+                builder
+                    .initialization_script(desktop_download::INITIALIZATION_SCRIPT)
+                    .on_download(move |webview, event| {
+                        desktop_download::handle_download(webview, event, &export_dir)
+                    })
+            };
+            builder.build()?;
             Ok(())
         })
         .build(tauri::generate_context!())

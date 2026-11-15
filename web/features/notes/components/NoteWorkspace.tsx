@@ -21,6 +21,7 @@ import {
 import { exportCoWriterDocx } from '@/lib/co-writer-api'
 import { notifyCoWriterChanged } from '@/lib/co-writer-events'
 import { downloadBlob, safeDownloadFilename } from '@/lib/download'
+import { notify } from '@/lib/notifications'
 import { browserStorage } from '@/shared/storage'
 import { useAuthStatus } from '@/hooks/useAuthStatus'
 import { researchOutline } from '../model/research'
@@ -90,6 +91,7 @@ export default function NoteWorkspace({
   const inflight = useRef<Promise<void> | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const root = useRef<HTMLDivElement>(null)
+  const exporting = useRef(false)
   const draftKey = owner ? `deeptutor.notes.draft:${owner}:${docId}` : null
   const refreshSuggestions = useCallback(() => {
     void getSuggestions(docId)
@@ -484,6 +486,8 @@ export default function NoteWorkspace({
     }
   }
   const exportFile = async (format: 'md' | 'docx') => {
+    if (exporting.current) return
+    exporting.current = true
     try {
       await flush()
       const doc = latest.current!
@@ -491,12 +495,18 @@ export default function NoteWorkspace({
         format === 'docx'
           ? await exportCoWriterDocx({ title: doc.title, content: doc.content })
           : new Blob([doc.content], { type: 'text/markdown' })
-      downloadBlob(
+      const result = await downloadBlob(
         blob,
         `${safeDownloadFilename(doc.title || 'Note', 'Note')}.${format}`,
       )
+      if (result.status === 'saved') {
+        setError('')
+        notify(`${t('Saved to')} ${result.path}`, { tone: 'success' })
+      }
     } catch (err) {
       setError(String(err))
+    } finally {
+      exporting.current = false
     }
   }
   const invalidParents = pageDescendants(pages, docId)
