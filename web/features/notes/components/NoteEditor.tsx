@@ -83,7 +83,8 @@ import {
 } from 'lucide-react'
 import Tooltip from '@/shared/ui/Tooltip'
 import { subscribeToThemeChanges } from '@/lib/theme'
-import { parseNoteMarkdown } from '../model/markdown'
+import { normalizeNoteMath, noteClipboardMarkdown, parseNoteMarkdown } from '../model/markdown'
+import { hasInlineMathCandidate } from '@/lib/latex-normalize'
 import { insertNoteClips, type NoteClipInput } from '../model/clip-editing'
 import { listNotes, type NoteBlock, type NotePage, type NoteSuggestion } from '@/lib/notes-api'
 import { apiFetch, apiUrl } from '@/lib/api'
@@ -293,7 +294,7 @@ const noteInputRules = createExtension({
       rules: [
         new InputRule(/(?:^|[^$])\$([^$\n]+)\$$/, (state, match, start, end) => {
           const node = state.schema.nodes.inlineMath
-          if (!node) return null
+          if (!node || !hasInlineMathCandidate(match[0])) return null
           const offset = match[0].startsWith('$') ? 0 : 1
           return state.tr.replaceWith(start + offset, end, node.create({ formula: match[1] }))
         }),
@@ -784,6 +785,10 @@ export default function NoteEditor({
   useLayoutEffect(() => {
     latest.current = { onChange, onReady, onAI, onFocusBlock }
   }, [onChange, onReady, onAI, onFocusBlock])
+  const [initial] = useState(() => {
+    const blocks = page.blocks ? normalizeNoteMath(page.blocks) : null
+    return { blocks, upgraded: JSON.stringify(blocks) !== JSON.stringify(page.blocks) }
+  })
   const editor = useCreateBlockNote(
     {
       schema,
@@ -799,13 +804,25 @@ export default function NoteEditor({
           },
         }
       })(),
-      initialContent: page.blocks?.length
-        ? (fitSchema(page.blocks) as PartialBlock<
+      initialContent: initial.blocks?.length
+        ? (fitSchema(initial.blocks) as PartialBlock<
             typeof schema.blockSchema,
             typeof schema.inlineContentSchema,
             typeof schema.styleSchema
           >[])
         : undefined,
+      pasteHandler: ({ event, editor, defaultPasteHandler }) => {
+        const inCode = editor.transact(tr => Boolean(
+          tr.selection.$from.parent.type.spec.code || tr.selection.$to.parent.type.spec.code
+        ))
+        const text = noteClipboardMarkdown(event.clipboardData, inCode)
+        if (text === undefined) return defaultPasteHandler()
+        const blocks = parseNoteMarkdown(
+          text, value => editor.tryParseMarkdownToBlocks(value) as NoteBlock[]
+        )
+        editor.pasteHTML(editor.blocksToFullHTML(fitSchema(blocks) as typeof editor.document), true)
+        return true
+      },
       uploadFile: async file => {
         const body = new FormData()
         body.append('file', file)
@@ -867,7 +884,7 @@ export default function NoteEditor({
           editor.replaceBlocks(
             editor.document,
             blocks.length
-              ? (fitSchema(blocks as NoteBlock[]) as typeof editor.document)
+              ? (fitSchema(normalizeNoteMath(blocks)) as typeof editor.document)
               : [{ type: 'paragraph' }]
           )
           editor.transact(tr => closeHistory(tr))
@@ -918,12 +935,13 @@ export default function NoteEditor({
           ?.scrollIntoView({ block: 'center' })
       }
       // Persist the first conversion as a revisioned migration, even before typing.
-      if (page.blocks === null) latest.current.onChange(editor.document as NoteBlock[])
+      if (page.blocks === null || initial.upgraded)
+        latest.current.onChange(editor.document as NoteBlock[])
     })
     return () => {
       cancelled = true
     }
-  }, [editor, page.blocks, page.content, parseMarkdown])
+  }, [editor, page.blocks, page.content, parseMarkdown, initial.upgraded])
   /** Open a conversation on the caret's line; with a selection, about it. */
   const ai = useCallback(
     (instruction: string) => {

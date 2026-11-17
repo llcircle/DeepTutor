@@ -2,14 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { parseNoteMarkdown } from '@/features/notes/model/markdown'
 import { resultLearningBlock } from '@/features/notes/model/results'
 import type { NoteBlock } from '@/lib/notes-api'
-const parse = (text: string): NoteBlock[] => [
-  {
-    id: crypto.randomUUID(),
-    type: 'paragraph',
-    props: {},
-    content: [{ type: 'text', text, styles: {} }],
-  },
-]
+import { BlockNoteEditor } from '@blocknote/core'
+const parse = (text: string): NoteBlock[] => {
+  const editor = BlockNoteEditor.create()
+  try {
+    return editor.tryParseMarkdownToBlocks(text) as NoteBlock[]
+  } finally {
+    editor._tiptapEditor.destroy()
+  }
+}
 describe('notebook migration and generated content', () => {
   it('preserves editor.md markers, math and old diagram fences', () => {
     const blocks = parseNoteMarkdown(

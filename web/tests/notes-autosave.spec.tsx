@@ -233,9 +233,10 @@ async function exportFromMenu(format: 'Markdown' | 'Word') {
 
 it('导出前等待未保存的修改落库，再导出最新正文并确认保存路径', async () => {
   let finish!: (value: NotePage) => void
-  vi.mocked(saveNote).mockImplementationOnce(
-    () => new Promise(resolve => { finish = resolve })
-  )
+  vi.mocked(saveNote)
+    // 标题的自动保存可能先发出；其间编辑正文时，后续保存也要返回最新正文。
+    .mockResolvedValue({ ...page, content: '最新正文：完整尾部', revision: 3 })
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
   vi.mocked(downloadBlob).mockResolvedValue({
     status: 'saved', path: 'D:\\外部资料\\复习笔记.md',
   })
@@ -259,6 +260,7 @@ it('导出前等待未保存的修改落库，再导出最新正文并确认保�
   expect(notify).toHaveBeenCalledWith('Saved to D:\\外部资料\\复习笔记.md', {
     tone: 'success',
   })
+  expect(vi.mocked(saveNote).mock.lastCall?.[1].blocks?.[0]).toMatchObject({ id: 'edited' })
 })
 
 it('Word 导出传递二进制完整内容，取消保存没有成功提示', async () => {
