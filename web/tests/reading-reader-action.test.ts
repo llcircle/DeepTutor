@@ -62,6 +62,19 @@ test("reads an agent-requested workspace tab switch", () => {
   });
 });
 
+test("reads an external MCP material switch", () => {
+  const action = readerActionFrom(
+    realEvent({
+      reader_action: "switch_material",
+      material_id: "external-material",
+    }),
+  );
+  assert.deepEqual(action, {
+    reader_action: "switch_material",
+    material_id: "external-material",
+  });
+});
+
 test("still accepts a flat payload, for events emitted directly", () => {
   const action = readerActionFrom({
     type: "tool_result",

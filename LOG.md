@@ -347,3 +347,16 @@
 - 数据：正式数据库及受保护用户文件构建前后 SHA-256 完全一致；所有测试均使用隔离副本，验收进程已退出。
 - 清理：自动审批检查拒绝本轮测试副本的递归删除，返回 blocked by policy，未给出具体原因；未改用其他删除方式。约 401 MB 测试副本集中在 artifacts/note-markdown-verification，四个明确目标记录于 manual-cleanup.txt，用户可手动删除。
 - 证据：artifacts/note-markdown-verification 中保存浏览器、桌面、包校验、数据哈希和手动清理报告。可用性：已通过上述验证。本轮仅本地提交，不推送。
+
+## 2026-11-30 23:33:31 +08:00 — 沉浸式阅读 MCP 与便携发行验收
+
+- 从 `codex/reading-hybrid-ocr` 基线新建 `codex/reading-mcp`，在不改变现有外部 MCP 客户端逻辑的前提下，为沉浸式阅读增加本地 MCP 服务端与 `DeepTutorMCP.exe --stdio` 透明桥接。
+- MCP 仅绑定 `127.0.0.1`，`/mcp` 与 `/health` 均要求随机 Bearer token；服务端提供 12 个 `deeptutor_reading_*` 工具，覆盖上下文、材料、目录、混合检索、正文、页图、切换、跳转、标注和 OCR 建议。只有当前有效阅读租约可调用工具，`tools/list` 仍可完成注册。
+- 阅读租约采用 10 秒心跳和 30 秒有效期；离开阅读页、切换用户、应用退出时释放。SSE 动作通道包含 `goto`、`switch_material`、`annotate`，工具等待最多 3 秒 ACK；过期或版本不匹配事件被阅读器拒绝。
+- 外部 OCR 校正只创建待审核建议，证据绑定当前会话、租约、材料版本、实际返回图片 SHA-256。用户确认后才提升材料版本、更新检索正文、重校验引用与标注并仅重建修改页向量；不提供 MCP 端接受或拒绝入口。
+- 设置新增“阅读 MCP”页，可复制 Codex 和 Claude Code 的 stdio 配置；令牌不进入页面、日志、前端资源或发行 ZIP。运行时、令牌、发现文件、日志、缓存、临时文件和 HOME 均位于安装目录。
+- 验证通过：`cargo fmt` 格式检查、`cargo check --locked --bins`、Rust lib 测试 224/224、前端 `check:fast` 全链路、Node 测试 1330/1330、Vitest 204 文件 1058/1058、ESLint 0 error、i18n 全语言通过；architecture 1072 模块无违规。
+- OpenAPI 审计：操作 695、Rust 注册路由 730、缺失契约 0。完整便携构建从零编译 release 双 EXE，构建后自动清理 `src-tauri/target`，未写入 C 盘用户缓存回退。
+- 便携校验：897 个 ZIP 文件逐项内容与 SHA-256、PE X64、46 项导入依赖、禁入项 0、WebView/Rust 服务、25 个模块接口、12 个阅读 MCP 工具、无租约拒绝、安装目录数据和 7 个用户文件夹全部通过。
+- 产物：`artifacts/DeepTutor-1.7.0-portable-X64.zip`，35,578,569 字节；ZIP SHA-256 `84d60c01ec57609504160510700dbbc456b51e63fcff9bdeab8df134c68fefca`。`DeepTutor.exe` SHA-256 `c068c09e4acdf49d392a01bec77c751fe2bcc2da90b722af9bd860d7dda8abc`，`DeepTutorMCP.exe` SHA-256 `6c4f692ea9ce13a81448bcc395846a9c0779f63a636f1bf6354b7a0ca1e5df35`。
+- 临时安全探针 `artifacts/exe-verification/security-probe.ps1` 与隔离目录 `artifacts/exe-verification-security` 已清理，未遗留 DeepTutor 或 DeepTutorMCP 进程。用户数据位置为安装目录 `data/`，主数据库为 `data/deeptutor.sqlite3`。

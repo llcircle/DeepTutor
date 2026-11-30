@@ -43,6 +43,7 @@ mod provider_probe;
 mod question_bank;
 mod rag_config;
 mod reading;
+mod reading_mcp;
 mod reading_sessions;
 mod settings_contracts;
 mod settings_profile;
@@ -111,6 +112,7 @@ pub struct AppState {
     pub(super) document_jobs: Arc<document_settings::DocumentJobManager>,
     pub(super) mineru_download_jobs: Arc<document_settings::DocumentJobManager>,
     pub(super) provider_auth: Arc<provider_auth::ProviderAuthManager>,
+    pub(super) reading_mcp: Arc<reading_mcp::ReadingMcpRegistry>,
     user_states: Arc<Mutex<HashMap<String, AppState>>>,
     pub started_at: Instant,
 }
@@ -154,6 +156,7 @@ impl AppState {
             document_jobs: Arc::new(document_settings::DocumentJobManager::new()),
             mineru_download_jobs: Arc::new(document_settings::DocumentJobManager::new()),
             provider_auth: Arc::new(provider_auth::ProviderAuthManager::new()),
+            reading_mcp: Arc::new(reading_mcp::ReadingMcpRegistry::default()),
             user_states: Arc::new(Mutex::new(HashMap::new())),
             started_at: Instant::now(),
         })
@@ -186,6 +189,7 @@ impl AppState {
         state.runtime_url = self.runtime_url.clone();
         state.maintenance = self.maintenance.clone();
         state.update_exit = self.update_exit.clone();
+        state.reading_mcp = self.reading_mcp.clone();
         state.user_states = Arc::new(Mutex::new(HashMap::new()));
         self.user_states
             .lock()
@@ -331,6 +335,7 @@ fn is_central_identity_path(path: &str) -> bool {
 pub struct ServerRuntime {
     pub url: String,
     pub task: JoinHandle<()>,
+    pub mcp_task: Option<JoinHandle<()>>,
     pub shutdown: CancellationToken,
 }
 
@@ -351,6 +356,8 @@ pub async fn start(state: AppState, web_directory: PathBuf) -> Result<ServerRunt
         .map_err(|error| format!("无法读取本地服务地址：{error}"))?;
     *state.runtime_url.lock() = format!("http://{address}");
     let scheduler_state = state.clone();
+    let shutdown = CancellationToken::new();
+    let mcp_runtime = reading_mcp::start(state.clone(), shutdown.clone()).await?;
 
     let static_service = ServeDir::new(&web_directory).not_found_service(ServeFile::new(&index));
     let api =
@@ -398,7 +405,6 @@ pub async fn start(state: AppState, web_directory: PathBuf) -> Result<ServerRunt
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 
-    let shutdown = CancellationToken::new();
     let _scheduler_task = cron::start_scheduler(scheduler_state, shutdown.clone());
     let server_shutdown = shutdown.clone();
     let task = tokio::spawn(async move {
@@ -414,6 +420,7 @@ pub async fn start(state: AppState, web_directory: PathBuf) -> Result<ServerRunt
     Ok(ServerRuntime {
         url,
         task,
+        mcp_task: Some(mcp_runtime.task),
         shutdown,
     })
 }

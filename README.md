@@ -71,6 +71,11 @@ PE 架构、原生导入依赖、启动冒烟测试和 ZIP 一致性。便携数
 无宿主能力 WASM 插件 ABI、Exec 安全边界、
 构建与发行审计见 [Tauri 纯 Rust 便携桌面版](docs-for-dev/DESKTOP_TAURI.md)。
 
+发行目录还包含 `DeepTutorMCP.exe`。打开沉浸式阅读后，Codex、Claude Code 等
+外部 Agent 可通过 `DeepTutorMCP.exe --stdio` 读取当前资料集、检索原文、查看
+页面图片并提交待人工确认的 OCR 校正。服务只监听本机回环地址，工具受阅读租约
+限制；配置与安全边界见 [沉浸式阅读 MCP](docs-for-dev/READING_MCP.md)。
+
 <details>
 <summary><b>Past releases (more than 1 week ago)</b></summary>
 

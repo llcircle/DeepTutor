@@ -6200,5 +6200,6 @@
   "customize.learningHint": "选择在新建学习页显示的学习方式。隐藏后可以随时重新添加。",
   "customize.emptyLearning": "为下一次学习做好准备",
   "customize.emptyLearningHint": "通过自定义页面添加学习方式。未安装或已禁用的模块可在设置 → 运行时中查看。",
-  "customize.learningFooter": "自定义设置会保存到你的账户；此处仅显示当前环境中可用的学习方式。"
+  "customize.learningFooter": "自定义设置会保存到你的账户；此处仅显示当前环境中可用的学习方式。",
+  "Reading MCP": "阅读 MCP"
 }

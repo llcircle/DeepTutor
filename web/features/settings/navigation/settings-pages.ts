@@ -1,4 +1,4 @@
-import { Activity, Archive, BarChart3, Bot, Settings2 } from 'lucide-react'
+import { Activity, Archive, BarChart3, BookOpenCheck, Bot, Settings2 } from 'lucide-react'
 import {
   SETTINGS_CATEGORIES,
   isSettingsCategoryVisible,
@@ -22,7 +22,7 @@ export const SETTINGS_PAGE_GROUPS: { label: Lang; keys: string[] }[] = [
   },
   {
     label: { en: 'Features & integrations', zh: '功能与集成' },
-    keys: ['tools', 'capabilities', 'agent-claude-code', 'knowledge'],
+    keys: ['tools', 'capabilities', 'reading-mcp', 'agent-claude-code', 'knowledge'],
   },
   {
     label: { en: 'System', zh: '系统' },
@@ -115,6 +115,17 @@ const extraPages: SettingsLeaf[] = [
     },
     icon: Activity,
     href: '/settings/status',
+    tile: '',
+  },
+  {
+    key: 'reading-mcp',
+    label: { en: 'Reading MCP', zh: '阅读 MCP' },
+    blurb: {
+      en: 'Let external agents read the document open in immersive reading',
+      zh: '让外部 Agent 读取当前沉浸式阅读中的文档',
+    },
+    icon: BookOpenCheck,
+    href: '/settings/reading-mcp',
     tile: '',
   },
 ]

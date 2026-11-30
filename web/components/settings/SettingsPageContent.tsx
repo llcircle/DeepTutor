@@ -167,11 +167,16 @@ const Multimodal = dynamic(
   () => import("@/features/settings/sections/models/MultimodalSettingsSection"),
   { loading },
 );
+const ReadingMcp = dynamic(
+  () => import("@/features/settings/sections/ReadingMcpSettingsSection"),
+  { loading },
+);
 
 const PAGES: Record<string, React.ComponentType> = {
   "data-migration": DataMigration,
   voice: Voice,
   multimodal: Multimodal,
+  "reading-mcp": ReadingMcp,
   archive: Archive,
   general: General,
   status: Status,

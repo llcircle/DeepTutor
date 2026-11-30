@@ -60,6 +60,20 @@ test("every available setting is reachable through a navigation family", () => {
   }
 });
 
+test("reading MCP is visible under features and integrations", () => {
+  const features = SETTINGS_PAGE_GROUPS.find(
+    group => group.label.en === "Features & integrations",
+  );
+  assert.ok(features);
+  assert.ok(features.keys.includes("reading-mcp"));
+  const keys = visibleSettingsPages(admin).map(page => page.key);
+  assert.ok(keys.includes("reading-mcp"));
+  assert.equal(
+    storagePathFor("/settings/reading-mcp"),
+    "data/runtime/reading-mcp.json",
+  );
+});
+
 test("restricted pages stay hidden, including when searched or linked directly", () => {
   const keys = visibleSettingsPages({
     ...admin,

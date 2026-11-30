@@ -18,10 +18,13 @@ Rust Axum 本地服务（127.0.0.1 随机端口）
     ├─ TurnApplicationService：回合持久化、恢复与事件重放
     ├─ TurnEngine / ChatOrchestrator：11 类内置能力与统一流式事件
     ├─ Tool / Capability / Module registries
+    ├─ 沉浸式阅读 MCP 服务（独立 loopback 端口与 Bearer token）
     ├─ 知识库、阅读、记忆、Notebook、Partners、日历等应用服务
     ├─ SQLite、文件上传、文档解析、更新与定时任务
     ├─ 无宿主能力的 WASM 插件运行时
     └─ 可选外部 MCP/CLI、文档解析器与 `exec`
+
+外部 Agent ── stdio JSON-RPC ──> DeepTutorMCP.exe ── loopback HTTP ──> 阅读 MCP 服务
 ```
 
 桌面窗口只访问随机 loopback 端口上的单一同源服务。Rust 后端直接实现
@@ -36,6 +39,7 @@ Python/Node 网关转发。
 - `deep_research`、`visualize`、`math_animator`、`mastery_path`
 - `immersive_reading`、`video_lesson`
 - 用户工具、上下文工具、MCP、CLI Apps、Skills 与插件管理
+- 沉浸式阅读 MCP 服务端、12 个受限阅读工具与外部 OCR 校正建议
 - 知识库、解析、阅读、记忆、Notebook、Co-Writer、Books、题库、日历
 - Partners、多用户认证、语音、任务板、设置、会话、用量与学习分析
 - 定时任务、便携更新、回滚和启动状态恢复
@@ -50,6 +54,7 @@ Python/Node 网关转发。
 ```text
 <安装目录>/
 ├── DeepTutor.exe
+├── DeepTutorMCP.exe        # 外部 Agent 的 stdio MCP 桥接程序
 ├── WebView2Loader.dll    # Tauri WebView2 启动必需的原生加载器
 ├── resources/web/          # Vite 静态资源
 ├── resources/webview2-runtime/  # 可选固定运行时
@@ -60,6 +65,8 @@ Python/Node 网关转发。
 │   ├── uploads/
 │   ├── outputs/
 │   ├── plugins/
+│   ├── private/reading-mcp.token   # 仅运行时存在
+│   ├── runtime/reading-mcp.json    # loopback 发现文件
 │   └── user/update/        # 更新缓存、下载、备份与工作状态
 ├── cache/
 │   ├── appdata/roaming/    # APPDATA
@@ -68,7 +75,9 @@ Python/Node 网关转发。
 │   └── webview2/           # WebView2 用户数据和浏览器缓存
 ├── home/                   # HOME/USERPROFILE
 ├── temp/                   # TMP/TEMP/TMPDIR
-└── logs/desktop.log
+└── logs/
+    ├── desktop.log
+    └── mcp-bridge.log
 ```
 
 `src-tauri/src/portable.rs` 在初始化日志、数据库和 WebView 前设置：
@@ -297,6 +306,23 @@ CLI。状态码 `external_parser_required` 表示需要用户配置外部解析�
 服务不可用时保留关键词检索。OCR 校正须逐页人工确认，确认后仅更新改动页的向量，
 并保留历史版本。详见 [阅读混合检索与 OCR 校正](READING_HYBRID_OCR.md)。
 
+### 沉浸式阅读 MCP
+
+阅读 MCP 随主进程启动，但只有沉浸式阅读页面注册有效租约后才能执行工具。
+外部 Agent 通过安装目录内的 `DeepTutorMCP.exe --stdio` 接入，不直接持有 HTTP
+令牌。服务只绑定回环地址，`/mcp` 与 `/health` 都校验运行时随机 Bearer token。
+
+工具只覆盖当前资料集：读取上下文、目录、正文、页面图片、混合检索、切换材料、
+跳转、标注和待审核 OCR 建议。外部 Agent 不能切换资料集、访问任意文件、执行命令、
+写普通笔记、修改设置或接受 OCR 校正。`get_page_image` 返回标准 MCP 图片内容并
+保存页哈希证据；`propose_ocr_correction` 只能创建 `pending` 建议，用户确认后才会
+提升材料版本并只重建修改页向量。
+
+运行文件位于 `data/runtime/reading-mcp.json`、`data/private/reading-mcp.token` 和
+`logs/mcp-bridge.log`。打开阅读页面后运行 `DeepTutorMCP.exe --check` 可核对服务、
+12 个工具和当前租约。完整配置、接口、工具和安全边界见
+[沉浸式阅读 MCP 服务](READING_MCP.md)。
+
 嵌入模型连接测试及系统对应测试也会请求 embedding 接口。知识库 RAG 和记忆
 检索仍使用本地词法匹配；知识库的 `embedding_model` 字段和模型关联展示
 不表示已经执行向量索引。新增阅读向量请求的用量目前不计入聊天 token 汇总，
@@ -367,12 +393,14 @@ Rust 测试目标不链接 GUI，避免 Windows 测试资源清单问题。构�
 二进制。脚本核对哈希和构建输入修改时间，仍执行前端构建、ZIP、校验和及
 逐文件审计；不能与 `-SkipZip` 合用。Rust 或嵌入提示词改变后必须完整编译。
 
-`verify_portable.ps1` 解析 PE 头和导入表，要求 `DeepTutor.exe` 显式导入的
-`WebView2Loader.dll` 与 EXE、manifest 架构一致，并确认其余原生依赖由系统或
-发行目录提供。它还会比较目录与 ZIP 文件清单及每个文件的内容哈希（包括
-EXE）、校验 ZIP 的 SHA-256、扫描禁入项。
-`-SmokeTest` 在隔离副本中启动 EXE，等待 Rust 服务就绪，并确认 SQLite、
-WebView2、日志、临时目录和 HOME 都创建在该副本内部。
+`verify_portable.ps1` 解析 PE 头和导入表，要求 `DeepTutor.exe`、
+`DeepTutorMCP.exe`、`WebView2Loader.dll` 与 manifest 架构一致，并确认其余原生
+依赖由系统或发行目录提供。它还会比较目录与 ZIP 文件清单及每个文件的内容哈希
+（包括两个 EXE）、校验 ZIP 的 SHA-256、扫描禁入项。
+`-SmokeTest` 在隔离副本中启动 EXE，等待 Rust 服务就绪，运行
+`DeepTutorMCP.exe --check`，确认发现文件、私有令牌、12 个工具、无租约拒绝，
+并确认 SQLite、WebView2、MCP 运行时文件、日志、临时目录和 HOME 都创建在该
+副本内部。
 启动时会同时补齐 HOME 下的 Desktop、Documents、Downloads、Pictures、
 Music、Videos 和 Favorites，避免 Windows 文件选择框访问便携 USERPROFILE
 时弹出“位置不可用”。旧便携目录同样会自动补齐，已有用户文件保留。

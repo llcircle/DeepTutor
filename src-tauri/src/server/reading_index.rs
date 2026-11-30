@@ -375,7 +375,7 @@ fn save_status(state: &AppState, id: &str, payload: &Value) -> ApiResult<()> {
     Ok(())
 }
 
-fn status(state: &AppState, id: &str) -> ApiResult<Value> {
+pub(crate) fn status(state: &AppState, id: &str) -> ApiResult<Value> {
     workspace_record(state, id)?;
     let raw: Option<String> = state
         .database
@@ -733,7 +733,7 @@ struct Candidate {
     methods: BTreeSet<String>,
 }
 
-pub(super) async fn search(
+pub(crate) async fn search(
     state: &AppState,
     workspace: &str,
     material_filter: Option<&str>,

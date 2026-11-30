@@ -22,6 +22,7 @@ import {
 import { setReadingWorkspace } from "@/lib/reading-turn-state";
 import { readingMaterialSelectionId } from "@/lib/reading-session-material";
 import { READING_WORKSPACE_MODE } from "@/lib/workspace-mode";
+import { acknowledgeReadingMcpAction } from "@/lib/reading-mcp-api";
 import {
   activateReadingMaterial,
   generateMasteryPathFromReading,
@@ -36,6 +37,7 @@ import {
   type ReadingWorkspace,
 } from "@/lib/reading-workspace-api";
 import type { TranscriptRow } from "./types";
+import { useReadingMcpBridge } from "./useReadingMcpBridge";
 
 /**
  * Everything the reading workspace needs from the network, in one place.
@@ -158,6 +160,27 @@ export function useReadingWorkspace(
       null,
     [activeMaterialId, workspace],
   );
+
+  const detailedActiveMaterial =
+    material && activeTab?.material.material_id === material.material_id
+      ? material
+      : null;
+  useReadingMcpBridge({
+    workspaceId,
+    materialId: activeTab?.material.material_id ?? null,
+    materialRevision:
+      detailedActiveMaterial?.revision ??
+      activeTab?.material.revision ??
+      null,
+    locator: activeLocator,
+    enabled: Boolean(
+      activeTab &&
+        activeTab.material.status === "ready" &&
+        detailedActiveMaterial &&
+        activeTab.material.render_mode !== "video" &&
+        activeTab.material.render_mode !== "audio",
+    ),
+  });
 
   useEffect(() => {
     const active = activeTab?.material;
@@ -378,8 +401,8 @@ export function useReadingWorkspace(
 
   const switchMaterial = useCallback(
     async (candidate: ReadingLibraryMaterial) => {
-      if (!workspace || candidate.material_id === activeMaterialId)
-        return;
+      if (!workspace) return false;
+      if (candidate.material_id === activeMaterialId) return true;
       try {
         const updated = await activateReadingMaterial(
           workspace.workspace_id,
@@ -395,6 +418,7 @@ export function useReadingWorkspace(
         }
         setActiveLocator(1);
         reportViewport({ locator: 1, selection: "" });
+        return true;
       } catch (caught) {
         // Without this the tab click is a no-op with no explanation, which is
         // indistinguishable from the click not registering at all.
@@ -403,6 +427,7 @@ export function useReadingWorkspace(
             ? caught.message
             : t("This material could not be opened."),
         );
+        return false;
       }
     },
     [activeMaterialId, reportViewport, sessionIdParam, t, workspace],
@@ -411,11 +436,38 @@ export function useReadingWorkspace(
   useEffect(() => {
     const onReaderAction = (event: Event) => {
       const detail = (event as CustomEvent<ReaderActionPayload>).detail;
-      if (detail?.reader_action !== "switch_tab" || !detail.material_id) return;
+      if (
+        !detail ||
+        (detail.reader_action !== "switch_tab" &&
+          detail.reader_action !== "switch_material") ||
+        !detail.material_id
+      ) {
+        return;
+      }
+      const acknowledge = (success: boolean) => {
+        if (detail.event_id) {
+          void acknowledgeReadingMcpAction(detail.event_id, success).catch(() => {
+            // The backend timeout closes an action whose ACK cannot be delivered.
+          });
+        }
+      };
       const candidate = workspace?.tabs.find(
         (tab) => tab.material.material_id === detail.material_id,
       )?.material;
-      if (candidate) void switchMaterial(candidate);
+      if (!candidate) {
+        acknowledge(false);
+        return;
+      }
+      if (
+        detail.event_id &&
+        detail.material_revision != null &&
+        candidate.revision != null &&
+        detail.material_revision !== candidate.revision
+      ) {
+        acknowledge(false);
+        return;
+      }
+      void switchMaterial(candidate).then(acknowledge);
     };
     window.addEventListener(READER_ACTION_EVENT, onReaderAction);
     return () =>

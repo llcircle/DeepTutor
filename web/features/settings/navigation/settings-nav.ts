@@ -625,6 +625,7 @@ const STORAGE_PATHS: Record<string, string> = {
   tools: "data/user/settings/interface.json",
   attachments: "data/user/settings/system.json",
   capabilities: "data/user/settings/main.yaml · agents.yaml",
+  "reading-mcp": "data/runtime/reading-mcp.json",
   "agent-claude-code": "data/user/settings/subagent.json",
   "agent-codex": "data/user/settings/subagent.json",
   "agent-grok": "data/user/settings/subagent.json",

@@ -6200,5 +6200,6 @@
   "customize.learningHint": "Choose the learning methods shown on this page. Hidden methods can be added back at any time.",
   "customize.emptyLearning": "Make room for your next learning goal",
   "customize.emptyLearningHint": "Customize this page to show learning methods. Unavailable modules can be reviewed in Settings → Runtime.",
-  "customize.learningFooter": "Your choices are saved to your account. Only learning methods available in this environment are shown."
+  "customize.learningFooter": "Your choices are saved to your account. Only learning methods available in this environment are shown.",
+  "Reading MCP": "Reading MCP"
 }

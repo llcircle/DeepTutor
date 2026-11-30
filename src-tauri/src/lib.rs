@@ -1,3 +1,7 @@
+#[cfg(all(windows, test))]
+#[link(name = "resource", kind = "static", modifiers = "+whole-archive")]
+extern "C" {}
+
 #[cfg(windows)]
 #[cfg_attr(test, allow(dead_code))]
 mod desktop_download;
@@ -98,6 +102,9 @@ impl DesktopState {
         if let Some(runtime) = self.server.write().await.take() {
             runtime.shutdown.cancel();
             let _ = runtime.task.await;
+            if let Some(task) = runtime.mcp_task {
+                let _ = task.await;
+            }
         }
     }
 }

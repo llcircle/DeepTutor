@@ -17,6 +17,11 @@ name = "deeptutor-desktop"
 path = "src/main.rs"
 test = false
 
+[[bin]]
+name = "DeepTutorMCP"
+path = "src/bin/deeptutor_mcp.rs"
+test = false
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -45,6 +50,7 @@ regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "multipart"] }
 rand = "0.8"
 rrule = "0.14"
+rmcp = { version = "=2.1.0", features = ["transport-streamable-http-server"] }
 rusqlite = { version = "0.37", features = ["bundled", "chrono", "serde_json"] }
 rust_xlsxwriter = "0.79"
 serde = { version = "1", features = ["derive"] }

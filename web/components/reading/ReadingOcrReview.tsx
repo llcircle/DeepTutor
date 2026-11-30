@@ -6,6 +6,10 @@ import {
   acceptOcrCorrection, getReadingPageImage, listOcrCorrections, rejectOcrCorrection, type OcrCorrection,
 } from "@/lib/reading-retrieval-api";
 import { READER_TURN_END_EVENT } from "@/lib/reading-reader-action";
+import {
+  READING_OCR_CORRECTIONS_EVENT,
+  type OcrCorrectionsChangedEvent,
+} from "@/lib/reading-mcp-api";
 
 export function ReadingOcrReview({ materialId, revision, locator, onApplied, onJump }: {
   materialId: string; revision: number; locator: number;
@@ -31,7 +35,18 @@ export function ReadingOcrReview({ materialId, revision, locator, onApplied, onJ
     update();
     const timer = window.setInterval(update, 8000);
     window.addEventListener(READER_TURN_END_EVENT, update);
-    return () => { alive = false; window.clearInterval(timer); window.removeEventListener(READER_TURN_END_EVENT, update); };
+    const onMcpChange = (event: Event) => {
+      const detail = (event as CustomEvent<OcrCorrectionsChangedEvent>).detail;
+      if (detail?.material_id && detail.material_id !== materialId) return;
+      update();
+    };
+    window.addEventListener(READING_OCR_CORRECTIONS_EVENT, onMcpChange);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      window.removeEventListener(READER_TURN_END_EVENT, update);
+      window.removeEventListener(READING_OCR_CORRECTIONS_EVENT, onMcpChange);
+    };
   }, [materialId]);
   const pending = rows.filter(row => row.status === "pending");
   const current = pending.find(row => row.id === chosen && row.locator === locator)

@@ -681,6 +681,8 @@ fn create_session(
             .map_err(|error| format!("无法创建登录会话：{error}"))?;
         Ok(())
     })?;
+    // 登录意味着可能发生了账户切换；旧阅读上下文不能跨账户继续供 MCP 使用。
+    state.reading_mcp.clear_lease();
     Ok((token, max_age))
 }
 
@@ -866,6 +868,7 @@ async fn auth_login(
 
 async fn auth_logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
     if let Some(token) = token_from_headers(&headers) {
+        let principal = principal_for_token(&state, &token)?;
         let token_hash = hash_secret(&token);
         state.database.with_connection(|connection| {
             connection
@@ -876,6 +879,9 @@ async fn auth_logout(State(state): State<AppState>, headers: HeaderMap) -> ApiRe
                 .map_err(|error| format!("无法注销登录会话：{error}"))?;
             Ok(())
         })?;
+        if let Some(principal) = principal {
+            state.reading_mcp.invalidate_user(&principal.user_id);
+        }
     }
     Ok(clear_session_response(json!({"ok": true})))
 }

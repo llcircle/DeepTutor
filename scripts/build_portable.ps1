@@ -9,6 +9,8 @@ param(
     [switch]$KeepBuildArtifacts,
     [ValidatePattern('^$|^[A-Fa-f0-9]{64}$')]
     [string]$ReuseBinarySha256 = "",
+    [ValidatePattern('^$|^[A-Fa-f0-9]{64}$')]
+    [string]$ReuseMcpBinarySha256 = "",
     [string]$WebView2RuntimeDir = ""
 )
 
@@ -83,16 +85,37 @@ $portableExecutable = if ($isWindowsHost) {
 else {
     Join-Path $stageRoot "DeepTutor"
 }
+$mcpExecutableName = if ($isWindowsHost) {
+    "DeepTutorMCP.exe"
+}
+else {
+    "DeepTutorMCP"
+}
+$mcpPortableExecutable = Join-Path $stageRoot $mcpExecutableName
 if ($ReuseBinarySha256) {
     if ($Configuration -ne "release" -or $SkipZip) {
         throw "复用已验证二进制仅支持 release，并且必须同时更新便携 ZIP。"
+    }
+    if (-not $ReuseMcpBinarySha256) {
+        throw "复用已有发行文件时还必须通过 ReuseMcpBinarySha256 提供 DeepTutorMCP 的 SHA-256。"
     }
     if (-not (Test-Path -LiteralPath $portableExecutable -PathType Leaf) -or
         (Get-FileHash -LiteralPath $portableExecutable -Algorithm SHA256).Hash -ne $ReuseBinarySha256) {
         throw "现有发行 EXE 与指定 SHA-256 不一致，拒绝复用。"
     }
+    if (-not (Test-Path -LiteralPath $mcpPortableExecutable -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $mcpPortableExecutable -Algorithm SHA256).Hash -ne $ReuseMcpBinarySha256) {
+        throw "现有 DeepTutorMCP 与指定 SHA-256 不一致，拒绝复用。"
+    }
     # 前端通过本地服务读取外部资源。Rust 或编译嵌入资源变更后必须重新编译。
-    $binaryTime = (Get-Item -LiteralPath $portableExecutable).LastWriteTimeUtc
+    $mainBinaryTime = (Get-Item -LiteralPath $portableExecutable).LastWriteTimeUtc
+    $mcpBinaryTime = (Get-Item -LiteralPath $mcpPortableExecutable).LastWriteTimeUtc
+    $binaryTime = if ($mainBinaryTime -lt $mcpBinaryTime) {
+        $mainBinaryTime
+    }
+    else {
+        $mcpBinaryTime
+    }
     $inputs = @(Get-ChildItem -LiteralPath $tauriRoot -Recurse -File | Where-Object {
         -not $_.FullName.StartsWith($targetRoot + [System.IO.Path]::DirectorySeparatorChar) -and
         -not $_.FullName.StartsWith($webOutput + [System.IO.Path]::DirectorySeparatorChar)
@@ -107,7 +130,8 @@ if ($ReuseBinarySha256) {
         throw "Rust 构建输入晚于现有 EXE，必须运行完整构建，不能复用二进制。"
     }
     $executable = $portableExecutable
-    Write-Host "已核对发行 EXE 的 SHA-256，复用二进制并更新前端及便携包。"
+    $mcpExecutable = $mcpPortableExecutable
+    Write-Host "已核对发行 EXE 与 DeepTutorMCP 的 SHA-256，复用二进制并更新前端及便携包。"
 }
 else {
     Invoke-Checked -Command "cargo" -Arguments @(
@@ -115,6 +139,7 @@ else {
         "--manifest-path",
         (Join-Path $tauriRoot "Cargo.toml"),
         "--locked",
+        "--bins",
         "--$Configuration"
     ) -WorkingDirectory $projectRoot
     $executable = if ($isWindowsHost) {
@@ -123,9 +148,18 @@ else {
     else {
         Join-Path $targetRoot "$profileDirectory/deeptutor-desktop"
     }
+    $mcpExecutable = if ($isWindowsHost) {
+        Join-Path $targetRoot "$profileDirectory\DeepTutorMCP.exe"
+    }
+    else {
+        Join-Path $targetRoot "$profileDirectory/DeepTutorMCP"
+    }
 }
 if (-not (Test-Path -LiteralPath $executable)) {
     throw "未找到 Rust 可执行文件：$executable"
+}
+if (-not (Test-Path -LiteralPath $mcpExecutable)) {
+    throw "未找到阅读 MCP 桥接程序：$mcpExecutable"
 }
 
 New-Item -ItemType Directory -Path $artifactRoot -Force | Out-Null
@@ -133,6 +167,7 @@ New-Item -ItemType Directory -Path $stageRoot -Force | Out-Null
 
 if (-not $ReuseBinarySha256) {
     Copy-Item -LiteralPath $executable -Destination $portableExecutable
+    Copy-Item -LiteralPath $mcpExecutable -Destination $mcpPortableExecutable
 }
 
 $nativeDependencies = @()
@@ -194,6 +229,8 @@ DeepTutor 纯 Rust 便携桌面版 $version
 4. 程序不依赖 Python、Node.js 或 node_modules，也不会把应用数据写入 C 盘用户目录。
 5. 升级时替换 DeepTutor.exe、WebView2Loader.dll 和 resources\web，保留 data、cache、temp、logs、home。
 6. 如果系统没有 WebView2，可在构建时使用 -WebView2RuntimeDir 打入固定版本运行时。
+7. 外部 Agent 通过 DeepTutorMCP.exe --stdio 接入沉浸式阅读；必须先启动 DeepTutor 并打开阅读页面。
+8. 阅读 MCP 令牌位于 data\private，发现文件位于 data\runtime，二者只在 DeepTutor 运行期间有效。
 
 诊断日志：logs\desktop.log
 "@
@@ -212,6 +249,14 @@ $manifest = [ordered]@{
     webview2_fixed_runtime = [bool]$WebView2RuntimeDir
     native_dependencies = $nativeDependencies
     data_layout = @("data", "cache", "temp", "logs", "home")
+    reading_mcp = [ordered]@{
+        executable = $mcpExecutableName
+        stdio_argument = "--stdio"
+        discovery_file = "data/runtime/reading-mcp.json"
+        token_file = "data/private/reading-mcp.token"
+        requires_active_reading_context = $true
+        external_ocr_requires_user_confirmation = $true
+    }
 }
 $manifest | ConvertTo-Json -Depth 4 |
     Set-Content -LiteralPath (Join-Path $stageRoot "portable-manifest.json") -Encoding utf8
@@ -225,6 +270,7 @@ if (Test-Path -LiteralPath $packageArtifactRoot) {
 New-Item -ItemType Directory -Path $packageRoot -Force | Out-Null
 $packageItems = @(
     [System.IO.Path]::GetFileName($portableExecutable),
+    $mcpExecutableName,
     "resources",
     "PORTABLE-README.txt",
     "portable-manifest.json"

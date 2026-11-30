@@ -26,10 +26,10 @@ use zip::ZipArchive;
 #[path = "reading_index.rs"]
 pub(super) mod index;
 #[path = "reading_revisions.rs"]
-mod revisions;
+pub(super) mod revisions;
 
-const MATERIAL_DOMAIN: &str = "reading_material";
-const WORKSPACE_DOMAIN: &str = "reading_workspace";
+pub(super) const MATERIAL_DOMAIN: &str = "reading_material";
+pub(super) const WORKSPACE_DOMAIN: &str = "reading_workspace";
 const SESSION_DOMAIN: &str = "reading_session";
 const POSITION_DOMAIN: &str = "reading_position";
 const QUIZ_PENDING_DOMAIN: &str = "reading_quiz_pending";
@@ -191,6 +191,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .merge(index::router())
         .merge(revisions::router())
+        .merge(super::reading_mcp::router())
         .route("/reading/supported-formats", get(supported_formats))
         .route("/reading/library/materials", get(list_library_materials))
         .route(
@@ -2902,7 +2903,7 @@ async fn fetch_url_text(state: &AppState, url: &str) -> Result<String, String> {
     Ok(documents::decode_text(&bytes))
 }
 
-fn material_directory(state: &AppState, material_id: &str) -> ApiResult<PathBuf> {
+pub(super) fn material_directory(state: &AppState, material_id: &str) -> ApiResult<PathBuf> {
     safe_component(material_id)?;
     Ok(state
         .paths
@@ -2929,7 +2930,7 @@ fn save_material_data(state: &AppState, material_id: &str, data: &Value) -> ApiR
     .map_err(|error| ApiError::internal(format!("无法写入材料分片：{error}")))
 }
 
-fn load_material_data(state: &AppState, material_id: &str) -> ApiResult<Value> {
+pub(super) fn load_material_data(state: &AppState, material_id: &str) -> ApiResult<Value> {
     if let Some(data) = revisions::current_data(state, material_id)? {
         return Ok(data);
     }
@@ -2940,7 +2941,7 @@ fn load_material_data(state: &AppState, material_id: &str) -> ApiResult<Value> {
         .map_err(|error| ApiError::internal(format!("材料分片 JSON 已损坏：{error}")))
 }
 
-fn unit_text(data: &Value, locator: usize) -> ApiResult<String> {
+pub(super) fn unit_text(data: &Value, locator: usize) -> ApiResult<String> {
     let units = data
         .get("units")
         .and_then(Value::as_array)
@@ -2959,11 +2960,11 @@ fn unit_text(data: &Value, locator: usize) -> ApiResult<String> {
 }
 
 #[derive(Clone)]
-struct TurnMaterial {
-    material_id: String,
-    workspace_id: String,
-    record: Value,
-    data: Value,
+pub(super) struct TurnMaterial {
+    pub(super) material_id: String,
+    pub(super) workspace_id: String,
+    pub(super) record: Value,
+    pub(super) data: Value,
 }
 
 struct SearchHit {
@@ -4426,7 +4427,7 @@ async fn view_figure(
     )
 }
 
-fn material_metadata(material: &TurnMaterial, mut metadata: Value) -> Value {
+pub(super) fn material_metadata(material: &TurnMaterial, mut metadata: Value) -> Value {
     if !metadata.is_object() {
         metadata = json!({});
     }
@@ -4448,7 +4449,7 @@ fn non_empty_string(value: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn truncate(value: &str, limit: usize) -> String {
+pub(super) fn truncate(value: &str, limit: usize) -> String {
     if value.chars().count() <= limit {
         return value.to_string();
     }
@@ -4457,7 +4458,7 @@ fn truncate(value: &str, limit: usize) -> String {
     output
 }
 
-fn parse_read_locators(spec: &Value, unit_count: usize) -> Result<Vec<usize>, String> {
+pub(super) fn parse_read_locators(spec: &Value, unit_count: usize) -> Result<Vec<usize>, String> {
     if unit_count == 0 {
         return Err("该材料没有可读取的定位单元。".to_string());
     }
@@ -4769,7 +4770,7 @@ fn format_timestamp(seconds: f64) -> String {
     }
 }
 
-fn material_record(state: &AppState, material_id: &str) -> ApiResult<Value> {
+pub(super) fn material_record(state: &AppState, material_id: &str) -> ApiResult<Value> {
     safe_component(material_id)?;
     state
         .database
@@ -4777,7 +4778,7 @@ fn material_record(state: &AppState, material_id: &str) -> ApiResult<Value> {
         .ok_or_else(|| ApiError::not_found(format!("阅读材料 {material_id} 不存在。")))
 }
 
-fn workspace_record(state: &AppState, workspace_id: &str) -> ApiResult<Value> {
+pub(super) fn workspace_record(state: &AppState, workspace_id: &str) -> ApiResult<Value> {
     safe_component(workspace_id)?;
     state
         .database
@@ -5211,7 +5212,7 @@ fn reading_session_payload(mut row: Value) -> Value {
     row
 }
 
-fn annotation_domain(material_id: &str) -> String {
+pub(super) fn annotation_domain(material_id: &str) -> String {
     format!("reading_annotation:{material_id}")
 }
 
@@ -5288,7 +5289,7 @@ fn safe_filename(value: &str) -> String {
     }
 }
 
-fn safe_child(root: &Path, relative: &str) -> ApiResult<PathBuf> {
+pub(super) fn safe_child(root: &Path, relative: &str) -> ApiResult<PathBuf> {
     let path = Path::new(relative);
     if path.is_absolute()
         || path.components().any(|part| {
@@ -5378,7 +5379,7 @@ fn normalize_selectors(value: Option<&Value>) -> Value {
     Value::Array(output)
 }
 
-fn verified_selection(candidate: &str, unit_text: &str) -> String {
+pub(super) fn verified_selection(candidate: &str, unit_text: &str) -> String {
     let normalized = candidate.split_whitespace().collect::<Vec<_>>().join(" ");
     if normalized.is_empty() {
         return String::new();

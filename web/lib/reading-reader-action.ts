@@ -39,7 +39,11 @@ function rememberMoved(turnId: string): void {
 
 export interface ReaderActionPayload {
   material_id?: string;
-  reader_action: "goto" | "annotate" | "switch_tab";
+  reader_action: "goto" | "annotate" | "switch_tab" | "switch_material";
+  material_revision?: number;
+  event_id?: string;
+  lease_id?: string;
+  workspace_id?: string;
   locator?: number;
   quote?: string;
   annotation?: Record<string, unknown>;
@@ -64,7 +68,12 @@ export function readerActionFrom(event: {
   if (!raw) return null;
 
   const action = raw.reader_action;
-  if (action !== "goto" && action !== "annotate" && action !== "switch_tab")
+  if (
+    action !== "goto" &&
+    action !== "annotate" &&
+    action !== "switch_tab" &&
+    action !== "switch_material"
+  )
     return null;
 
   const payload: ReaderActionPayload = { reader_action: action };

@@ -28,6 +28,7 @@ import {
   READER_TURN_END_EVENT,
   type ReaderActionPayload,
 } from "@/lib/reading-reader-action";
+import { acknowledgeReadingMcpAction } from "@/lib/reading-mcp-api";
 import { scopedUrl } from "@/lib/workspace-scope";
 import { citationTargetFromHref, readingPassageHref } from "@/lib/reading-citations";
 import {
@@ -687,7 +688,24 @@ export function ReaderPane({
   useEffect(() => {
     const onReaderAction = (event: Event) => {
       const detail = (event as CustomEvent<ReaderActionPayload>).detail;
-      if (!detail || !material) return;
+      if (!detail) return;
+      if (detail.reader_action === "switch_material") return;
+      const acknowledge = (success: boolean) => {
+        if (detail.event_id) {
+          void acknowledgeReadingMcpAction(detail.event_id, success).catch(() => {
+            // The backend timeout closes an action whose ACK cannot be delivered.
+          });
+        }
+      };
+      if (
+        !material ||
+        (detail.material_id && detail.material_id !== material.material_id) ||
+        (detail.material_revision != null &&
+          detail.material_revision !== (material.revision ?? 1))
+      ) {
+        acknowledge(false);
+        return;
+      }
       // Ignore actions aimed at a document that is no longer open — a stale
       // event replayed from an earlier turn must not move the current view.
       if (detail.material_id && detail.material_id !== material.material_id)
@@ -699,12 +717,14 @@ export function ReaderPane({
           mergeMark(incoming);
         }
       }
-      if (!autoJump) return;
+      const externalAction = Boolean(detail.event_id);
+      if (!autoJump && !externalAction) return;
       const locator = Number(detail.locator ?? 0);
       if (locator >= 1) {
         rememberExplicitLocation(locator);
         requestJump(locator, detail.quote || undefined);
       }
+      if (externalAction) acknowledge(true);
     };
     window.addEventListener(READER_ACTION_EVENT, onReaderAction);
     return () =>

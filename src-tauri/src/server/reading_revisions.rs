@@ -1,7 +1,8 @@
 use super::*;
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 
-pub(super) const PROMPT_VERSION: &str = "reading-ocr-v1";
+pub(crate) const PROMPT_VERSION: &str = "reading-ocr-v1";
+pub(crate) const EXTERNAL_PROMPT_VERSION: &str = "external-mcp-v1";
 
 pub(super) fn router() -> Router<AppState> {
     Router::new()
@@ -148,7 +149,7 @@ fn insert_snapshot(tx: &Transaction<'_>, id: &str, revision: usize, data: &Value
     Ok(())
 }
 
-pub(super) fn ensure_snapshot(state: &AppState, id: &str) -> ApiResult<()> {
+pub(crate) fn ensure_snapshot(state: &AppState, id: &str) -> ApiResult<()> {
     let record = material_record(state, id)?;
     let revision = record["revision"].as_u64().unwrap_or(1) as usize;
     let exists: bool = state
@@ -257,7 +258,7 @@ async fn corrections(
     ))
 }
 
-pub(super) async fn ensure_page(state: &AppState, id: &str, locator: usize) -> ApiResult<Value> {
+pub(crate) async fn ensure_page(state: &AppState, id: &str, locator: usize) -> ApiResult<Value> {
     let record = material_record(state, id)?;
     let data = load_material_data(state, id)?;
     let text = unit_text(&data, locator)?;
@@ -380,6 +381,187 @@ fn propose_inner(
                 id,
                 locator,
                 material.record["revision"].as_u64().unwrap_or(1),
+                row.to_string(),
+                now
+            ],
+        )
+        .map_err(sql)?;
+    Ok(row)
+}
+
+/// 外部 MCP 只能提交待审核建议，且必须引用当前 lease 生成的页面证据。
+/// 接受、拒绝和版本提升仍由用户通过现有审核接口完成。
+pub(crate) struct ExternalCorrection<'a> {
+    pub evidence_id: &'a str,
+    pub text: &'a str,
+    pub confidence: f64,
+    pub summary: &'a str,
+    pub model_label: Option<&'a str>,
+    pub mcp_session_id: &'a str,
+    pub lease_id: &'a str,
+    pub state_scope: &'a str,
+    pub user_id: &'a str,
+}
+
+fn current_page_image_hash(
+    state: &AppState,
+    material_id: &str,
+    data: &Value,
+    locator: usize,
+) -> ApiResult<String> {
+    let directory = material_directory(state, material_id)?;
+    let relative = data["unit_meta"]
+        .get(locator.saturating_sub(1))
+        .and_then(|row| row.get("image_path"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("media/page-{locator:04}.jpg"));
+    let path = safe_child(&directory, &relative)?;
+    let bytes = std::fs::read(&path).map_err(|error| {
+        ApiError::conflict(format!("无法读取当前页面图片，请重新获取页面证据：{error}"))
+    })?;
+    if bytes.is_empty() {
+        return Err(ApiError::conflict(
+            "当前页面图片为空，请重新导入或渲染页面后再提交校正。",
+        ));
+    }
+    Ok(hex::encode(Sha256::digest(&bytes)))
+}
+
+pub(crate) fn propose_external(
+    state: &AppState,
+    material: &TurnMaterial,
+    request: ExternalCorrection<'_>,
+) -> ApiResult<Value> {
+    let evidence_id = request.evidence_id.trim();
+    if evidence_id.is_empty() {
+        return Err(ApiError::bad_request(
+            "propose_ocr_correction 需要 evidence_id。",
+        ));
+    }
+    let evidence = state
+        .database
+        .get_resource("reading_image_evidence", evidence_id)?
+        .ok_or_else(|| ApiError::bad_request("请先调用 get_page_image 获取页面证据。"))?;
+    if evidence["source_kind"].as_str() != Some("external_mcp") {
+        return Err(ApiError::forbidden(
+            "OCR 证据不是由外部 MCP 页面接口生成的。",
+        ));
+    }
+    if evidence["material_id"].as_str() != Some(material.material_id.as_str())
+        || evidence["revision"].as_u64() != material.record["revision"].as_u64()
+        || evidence["lease_id"].as_str() != Some(request.lease_id)
+        || evidence["mcp_session_id"].as_str() != Some(request.mcp_session_id)
+        || evidence["state_scope"].as_str() != Some(request.state_scope)
+        || evidence["user_id"].as_str() != Some(request.user_id)
+    {
+        return Err(ApiError::conflict(
+            "页面证据与当前材料、版本、用户或阅读租约不匹配，请重新获取页面图片。",
+        ));
+    }
+    let locator = evidence["locator"]
+        .as_u64()
+        .ok_or_else(|| ApiError::bad_request("页面证据缺少定位号。"))? as usize;
+    ensure_snapshot(state, &material.material_id)?;
+    let data = load_material_data(state, &material.material_id)?;
+    let original = unit_text(&data, locator)?;
+    let current_page_hash = current_page_image_hash(state, &material.material_id, &data, locator)?;
+    let evidence_page_hash = evidence["page_sha256"]
+        .as_str()
+        .or_else(|| evidence["image_sha256"].as_str())
+        .unwrap_or("");
+    if evidence_page_hash.is_empty() {
+        return Err(ApiError::bad_request("页面证据缺少页面 SHA-256。"));
+    }
+    if current_page_hash != evidence_page_hash {
+        return Err(ApiError::conflict(
+            "页面图片哈希已变化，请重新获取页面证据后再提交校正。",
+        ));
+    }
+    let suggested = request.text.trim();
+    if suggested.is_empty() || suggested == original.trim() || suggested.chars().count() > 200_000 {
+        return Err(ApiError::bad_request(
+            "校正建议必须是与当前文本不同的非空完整页文本，且不超过二十万字符。",
+        ));
+    }
+    if !request.confidence.is_finite() || !(0.0..=1.0).contains(&request.confidence) {
+        return Err(ApiError::bad_request("置信度必须为 0 到 1 之间的数值。"));
+    }
+    if material.record["render_mode"] != "pdf" {
+        return Err(ApiError::bad_request("OCR 校正仅用于 PDF 页面。"));
+    }
+    let base_revision = material.record["revision"].as_u64().unwrap_or(1);
+    let now = crate::storage::now();
+    let correction_id = format!("ocr_{}", Uuid::new_v4());
+    let original_ocr = data["unit_meta"]
+        .get(locator - 1)
+        .and_then(|row| row.get("original_text"))
+        .cloned()
+        .unwrap_or_else(|| json!(original));
+    let model_label = request
+        .model_label
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| evidence["model_label"].as_str())
+        .unwrap_or("external-agent")
+        .chars()
+        .take(500)
+        .collect::<String>();
+    let row = json!({
+        "id": correction_id,
+        "material_id": material.material_id,
+        "locator": locator,
+        "base_revision": base_revision,
+        "revision": base_revision,
+        "status": "pending",
+        "original_ocr": original_ocr,
+        "previous_text": original,
+        "suggested_text": suggested,
+        "final_text": Value::Null,
+        "confidence": request.confidence,
+        "summary": request.summary.chars().take(4000).collect::<String>(),
+        "model": model_label,
+        "model_label": model_label,
+        "profile_id": Value::Null,
+        "model_id": Value::Null,
+        "source_kind": "external_mcp",
+        "mcp_session_id": request.mcp_session_id,
+        "client_name": evidence["client_name"],
+        "client_version": evidence["client_version"],
+        "lease_id": request.lease_id,
+        "state_scope": request.state_scope,
+        "user_id": request.user_id,
+        "prompt_version": EXTERNAL_PROMPT_VERSION,
+        "evidence_id": evidence_id,
+        "image_sha256": evidence_page_hash,
+        "page_sha256": evidence_page_hash,
+        "created_at": now,
+        "updated_at": now,
+        "applied_revision": Value::Null
+    });
+    let connection = state.database.connect()?;
+    let existing: Option<String> = connection
+        .query_row(
+            "SELECT payload_json FROM reading_ocr_corrections
+             WHERE material_id=?1 AND locator=?2 AND base_revision=?3 AND status='pending'
+               AND json_extract(payload_json, '$.suggested_text')=?4
+             ORDER BY created_at DESC LIMIT 1",
+            params![material.material_id, locator, base_revision, suggested],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    if let Some(raw) = existing {
+        return serde_json::from_str(&raw).map_err(|error| ApiError::internal(error.to_string()));
+    }
+    connection
+        .execute(
+            "INSERT INTO reading_ocr_corrections VALUES(?1,?2,?3,?4,'pending',?5,?6,?6)",
+            params![
+                correction_id,
+                material.material_id,
+                locator,
+                base_revision,
                 row.to_string(),
                 now
             ],
@@ -679,7 +861,7 @@ fn revalidate_citations(
     Ok(())
 }
 
-pub(super) fn remember_citation(
+pub(crate) fn remember_citation(
     state: &AppState,
     material: &TurnMaterial,
     locator: usize,
@@ -921,5 +1103,87 @@ mod tests {
             unit_text(&load_material_data(&state, "ocr-fixture").unwrap(), 1).unwrap(),
             "user corrected text"
         );
+    }
+
+    #[tokio::test]
+    async fn external_mcp_correction_is_pending_and_bound_to_lease_evidence() {
+        let (state, _directory) = super::super::tests::pdf_state();
+        let bytes =
+            super::super::super::pdf_text::tests::test_pdf(&["external wrong text", "second"]);
+        ingest_bytes(
+            &state,
+            "external-ocr",
+            "external-ocr",
+            "external.pdf",
+            &bytes,
+            "file",
+            "",
+        )
+        .await
+        .unwrap();
+        let record = material_record(&state, "external-ocr").unwrap();
+        let data = load_material_data(&state, "external-ocr").unwrap();
+        let material = TurnMaterial {
+            material_id: "external-ocr".into(),
+            workspace_id: "workspace-external".into(),
+            record,
+            data,
+        };
+        let page_hash = ensure_page(&state, "external-ocr", 1).await.unwrap()["sha256"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        state
+            .database
+            .put_resource(
+                "reading_image_evidence",
+                "evidence-external",
+                &json!({
+                    "source_kind": "external_mcp",
+                    "material_id": "external-ocr",
+                    "locator": 1,
+                    "revision": 1,
+                    "lease_id": "lease-external",
+                    "mcp_session_id": "mcp-external",
+                    "state_scope": "user",
+                    "user_id": "learner-a",
+                    "client_name": "codex",
+                    "client_version": "test",
+                    "model_label": "external-model",
+                    "page_sha256": page_hash,
+                    "image_sha256": page_hash,
+                    "prompt_version": EXTERNAL_PROMPT_VERSION,
+                    "created_at": crate::storage::now()
+                }),
+            )
+            .unwrap();
+        let request = || ExternalCorrection {
+            evidence_id: "evidence-external",
+            text: "external corrected text",
+            confidence: 0.88,
+            summary: "修正外部模型识别错误",
+            model_label: Some("external-model"),
+            mcp_session_id: "mcp-external",
+            lease_id: "lease-external",
+            state_scope: "user",
+            user_id: "learner-a",
+        };
+        let correction = propose_external(&state, &material, request()).unwrap();
+        assert_eq!(correction["status"], "pending");
+        assert_eq!(correction["source_kind"], "external_mcp");
+        assert_eq!(correction["mcp_session_id"], "mcp-external");
+        assert_eq!(correction["lease_id"], "lease-external");
+        assert_eq!(correction["prompt_version"], EXTERNAL_PROMPT_VERSION);
+        assert!(
+            unit_text(&load_material_data(&state, "external-ocr").unwrap(), 1)
+                .unwrap()
+                .contains("external wrong text")
+        );
+        let mut wrong = request();
+        wrong.lease_id = "other-lease";
+        assert!(propose_external(&state, &material, wrong).is_err());
+        let mut wrong_user = request();
+        wrong_user.user_id = "learner-b";
+        assert!(propose_external(&state, &material, wrong_user).is_err());
     }
 }

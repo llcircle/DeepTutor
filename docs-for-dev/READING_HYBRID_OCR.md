@@ -74,6 +74,23 @@ Cohere 批量响应；校验乱序序号、数量、维度、有限数值及非�
 数据库迁移为幂等附加迁移。旧资料首次打开、索引或被引用时才建立基线快照，不改变原文件。
 每个用户使用自己的数据库与安装目录子路径，不跨资料集搜索其他材料。
 
+## 外部 MCP 校正
+
+外部 Agent 可以通过 `DeepTutorMCP.exe --stdio` 使用同一套检索和校正流程。
+`deeptutor_reading_get_page_image` 使用 `ensure_page` 渲染页面，保存
+`source_kind=external_mcp` 的 `reading_image_evidence`，其中绑定当前用户、材料、
+版本、租约、MCP 会话、客户端名称/版本、页 SHA-256 和提示词版本。返回内容使用
+标准 MCP `ImageContent`，不向外部 Agent 暴露本地绝对路径。
+
+`deeptutor_reading_propose_ocr_correction` 只创建 `pending` 建议。提交时 DeepTutor
+重新计算当前页图文件哈希，并校验材料、版本、用户、租约、MCP 会话和证据哈希；
+任一不一致都拒绝。建议创建后通过 SSE 广播 `ocr_corrections_changed`，审核面板
+立即刷新。外部 Agent 没有接受或拒绝工具，用户仍需在现有逐页审核界面确认。
+
+外部证据、工具列表、安全边界和配置见
+[沉浸式阅读 MCP 服务](READING_MCP.md)。内部 `view_figure` 与外部 MCP 都只产生
+待审核建议，不改变当前检索文本。
+
 ## 接口
 
 以下路径均位于 `/api/reading`，沿用客户端现有用户与工作区作用域验证。

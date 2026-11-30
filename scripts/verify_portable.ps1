@@ -173,6 +173,7 @@ function Test-PortableRuntimePath {
 
 $requiredFiles = @(
     "DeepTutor.exe",
+    "DeepTutorMCP.exe",
     "WebView2Loader.dll",
     "portable-manifest.json",
     "resources/web/index.html"
@@ -192,32 +193,52 @@ if ($manifest.runtime -ne "rust" -or
     $manifest.node_required -ne $false) {
     throw "便携 manifest 的运行时声明不是独立 Rust 客户端。"
 }
+if (-not $manifest.PSObject.Properties["reading_mcp"]) {
+    throw "便携 manifest 缺少 reading_mcp 声明。"
+}
+$readingMcp = $manifest.reading_mcp
+if ($readingMcp.executable -ne "DeepTutorMCP.exe" -or
+    $readingMcp.stdio_argument -ne "--stdio" -or
+    $readingMcp.discovery_file -ne "data/runtime/reading-mcp.json" -or
+    $readingMcp.token_file -ne "data/private/reading-mcp.token" -or
+    $readingMcp.requires_active_reading_context -ne $true -or
+    $readingMcp.external_ocr_requires_user_confirmation -ne $true) {
+    throw "便携 manifest 的阅读 MCP 声明不完整或不符合安全契约。"
+}
+$report.Add("阅读 MCP manifest：通过")
 
 $executablePath = Join-Path $stageRootFull "DeepTutor.exe"
+$mcpExecutablePath = Join-Path $stageRootFull "DeepTutorMCP.exe"
 $loaderPath = Join-Path $stageRootFull "WebView2Loader.dll"
 $executablePe = Read-PeSummary -Path $executablePath
+$mcpExecutablePe = Read-PeSummary -Path $mcpExecutablePath
 $loaderPe = Read-PeSummary -Path $loaderPath
 try {
     if ($executablePe.Machine -ne $loaderPe.Machine -or
+        $executablePe.Machine -ne $mcpExecutablePe.Machine -or
         $executablePe.Machine -ne $manifest.architecture) {
-        throw "EXE、WebView2Loader.dll 与 manifest 架构不一致：$($executablePe.Machine)/$($loaderPe.Machine)/$($manifest.architecture)。"
+        throw "DeepTutor.exe、DeepTutorMCP.exe、WebView2Loader.dll 与 manifest 架构不一致：$($executablePe.Machine)/$($mcpExecutablePe.Machine)/$($loaderPe.Machine)/$($manifest.architecture)。"
     }
 }
 finally {
     $executablePe.Reader.Dispose()
     $executablePe.Stream.Dispose()
+    $mcpExecutablePe.Reader.Dispose()
+    $mcpExecutablePe.Stream.Dispose()
     $loaderPe.Reader.Dispose()
     $loaderPe.Stream.Dispose()
 }
 $report.Add("PE 架构：$($executablePe.Machine)，通过")
 
 $exeImports = @(Get-PeImports -Path $executablePath)
+$mcpImports = @(Get-PeImports -Path $mcpExecutablePath)
 $loaderImports = @(Get-PeImports -Path $loaderPath)
 if ($exeImports -notcontains "WebView2Loader.dll") {
     throw "DeepTutor.exe 导入表未声明 WebView2Loader.dll。"
 }
 foreach ($importGroup in @(
     @{ Name = "DeepTutor.exe"; Imports = $exeImports },
+    @{ Name = "DeepTutorMCP.exe"; Imports = $mcpImports },
     @{ Name = "WebView2Loader.dll"; Imports = $loaderImports }
 )) {
     foreach ($import in $importGroup.Imports) {
@@ -230,7 +251,7 @@ foreach ($importGroup in @(
         }
     }
 }
-$report.Add("EXE 与 DLL 导入依赖：$($exeImports.Count + $loaderImports.Count) 项，通过")
+$report.Add("EXE、MCP 与 DLL 导入依赖：$($exeImports.Count + $mcpImports.Count + $loaderImports.Count) 项，通过")
 
 $stageFiles = @(Get-ChildItem -LiteralPath $stageRootFull -File -Recurse -Force)
 $releaseFiles = @($stageFiles | Where-Object {
@@ -332,6 +353,7 @@ if ($SmokeTest) {
     }
 
     $smokeExe = Join-Path $smokeRoot "DeepTutor.exe"
+    $smokeMcpExe = Join-Path $smokeRoot "DeepTutorMCP.exe"
     $smokeLog = Join-Path $smokeRoot "logs\desktop.log"
     $smokeStdout = Join-Path $SmokeWorkspace "$stageName-stdout.txt"
     $smokeStderr = Join-Path $SmokeWorkspace "$stageName-stderr.txt"
@@ -394,6 +416,50 @@ if ($SmokeTest) {
         }).Count -gt 0) {
             throw "/api/modules 存在未就绪、未启用或未集成模块。"
         }
+
+        $discoveryPath = Join-Path $smokeRoot "data\runtime\reading-mcp.json"
+        $tokenPath = Join-Path $smokeRoot "data\private\reading-mcp.token"
+        $discoveryDeadline = [DateTime]::UtcNow.AddSeconds(10)
+        while ([DateTime]::UtcNow -lt $discoveryDeadline -and
+            -not ((Test-Path -LiteralPath $discoveryPath -PathType Leaf) -and
+                (Test-Path -LiteralPath $tokenPath -PathType Leaf))) {
+            Start-Sleep -Milliseconds 100
+        }
+        if (-not (Test-Path -LiteralPath $discoveryPath -PathType Leaf)) {
+            throw "阅读 MCP 发现文件未生成：data\runtime\reading-mcp.json"
+        }
+        if (-not (Test-Path -LiteralPath $tokenPath -PathType Leaf)) {
+            throw "阅读 MCP 令牌文件未生成：data\private\reading-mcp.token"
+        }
+        $discovery = Get-Content -LiteralPath $discoveryPath -Raw | ConvertFrom-Json
+        if ($discovery.port -lt 1 -or
+            $discovery.url -notmatch '^http://127\.0\.0\.1:\d+/mcp$' -or
+            $discovery.token_file -ne "data/private/reading-mcp.token") {
+            throw "阅读 MCP 发现文件未严格绑定回环地址或安装目录令牌。"
+        }
+        $token = (Get-Content -LiteralPath $tokenPath -Raw).Trim()
+        if ($token.Length -lt 32) {
+            throw "阅读 MCP 令牌长度不足，无法满足本地认证要求。"
+        }
+
+        $mcpCheckOutput = @(& $smokeMcpExe --check 2>&1)
+        $mcpCheckExit = $LASTEXITCODE
+        if ($mcpCheckExit -ne 0) {
+            throw "DeepTutorMCP.exe --check 失败，退出码 $mcpCheckExit：$($mcpCheckOutput -join ' ')"
+        }
+        $mcpCheckLine = $mcpCheckOutput |
+            Where-Object { "$_".TrimStart().StartsWith("{") } |
+            Select-Object -Last 1
+        if (-not $mcpCheckLine) {
+            throw "DeepTutorMCP.exe --check 没有输出 JSON 自检结果。"
+        }
+        $mcpCheck = "$mcpCheckLine" | ConvertFrom-Json
+        if ($mcpCheck.ok -ne $true -or
+            $mcpCheck.tool_count -ne 12 -or
+            $mcpCheck.context_active -ne $false -or
+            $mcpCheck.context_error -ne "reading_context_inactive") {
+            throw "阅读 MCP 自检结果不符合契约：$mcpCheckLine"
+        }
     }
     finally {
         if (-not $process.HasExited) {
@@ -404,6 +470,9 @@ if ($SmokeTest) {
 
     foreach ($created in @(
         "data\deeptutor.sqlite3",
+        "data\runtime\reading-mcp.json",
+        "data\private\reading-mcp.token",
+        "logs\mcp-bridge.log",
         "cache\webview2",
         "logs\desktop.log",
         "temp",
@@ -420,7 +489,7 @@ if ($SmokeTest) {
             throw "启动后缺少安装目录内状态：$created"
         }
     }
-    $report.Add("EXE 启动冒烟测试：WebView/Rust 服务、25 个模块接口、安装目录数据与 7 个用户文件夹，通过")
+    $report.Add("EXE 启动冒烟测试：WebView/Rust 服务、25 个模块接口、12 个阅读 MCP 工具、无租约拒绝、安装目录数据与 7 个用户文件夹，通过")
 }
 
 $report.Insert(0, "DeepTutor 便携 EXE 验证通过")

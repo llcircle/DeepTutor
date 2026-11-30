@@ -39,6 +39,8 @@ export interface ReadingLibraryMaterial extends LearningOrigin {
   size_bytes?: number;
   /** Extracted units — pages for a PDF, sections for a web page. */
   unit_count?: number;
+  /** Current authoritative text revision. */
+  revision?: number;
   /** Every collection holding this material; empty means unassigned. */
   collections?: ReadingMaterialCollection[];
   /** Server-owned reading-quiz reward total for this material. */
